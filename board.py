@@ -233,7 +233,8 @@ class Board:
         if self.color(ij12[1],ij12[0]) != self.toMove:
             return False
 
-        if self.idx2not(ij12[3],ij12[2]) == self.enPassantTarget:
+        # only a pawn moving onto the en passant square captures en passant
+        if isPawn and self.idx2not(ij12[3],ij12[2]) == self.enPassantTarget:
             if self.toMove == WHITE:
                 self.squares[ij12[3]-1][ij12[2]] = 0
             else:
@@ -258,8 +259,8 @@ class Board:
                 value = c + ROOK
             elif promoteTo == "B":
                 value = c + BISHOP
-            elif promoteTo == "R":
-                value = c + ROOK
+            elif promoteTo == "N":
+                value = c + KNIGHT
 
         self.squares[ij12[3]][ij12[2]] = value
         self.squares[ij12[1]][ij12[0]] = 0
