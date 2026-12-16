@@ -118,9 +118,9 @@ class Agent:
                 val = PIECE_VALUE[(B_next.squares[i][j]+1)//2]
                 out += val * factor
                 factor = 1.0
-                if self.env.color(i,j) == BLACK:
+                if B.color(i,j) == BLACK:
                     factor = -1.0
-                val = PIECE_VALUE[(self.env.squares[i][j]+1)//2]
+                val = PIECE_VALUE[(B.squares[i][j]+1)//2]
                 out -= val * factor
         return out
 
