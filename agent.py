@@ -18,6 +18,27 @@ from schedule import LinearExploration, LinearSchedule
 # values = [empty square, pawn, knight, bishop, rook, queen, king]
 PIECE_VALUE = [0,1,3,3,5,9,100]
 
+INPUT_SIZE = BOARD_SIZE * BOARD_SIZE * NUM_PIECES + 1
+
+def signed_value(square):
+    """Material value of a square's piece: positive for white, negative for black."""
+    if square <= 0:
+        return 0.0
+    val = PIECE_VALUE[(square+1)//2]
+    return val if (square+1) % 2 == WHITE else -val
+
+def material_change(B_after):
+    """
+    Change in material balance (white minus black) caused by the move just
+    played on B_after, using what makeMove recorded. Equivalent to summing
+    the material on the board before and after the move, without the scan.
+    """
+    out = -signed_value(B_after.lastCaptured)
+    if B_after.lastPromotion is not None:
+        old, new = B_after.lastPromotion
+        out += signed_value(new) - signed_value(old)
+    return out
+
 class Agent:
     def __init__(self,env,config):
         
@@ -27,7 +48,7 @@ class Agent:
         n_layers = self.config.n_layers
         layers_size = self.config.layers_size
 
-        input_size = BOARD_SIZE * BOARD_SIZE * NUM_PIECES + 1
+        input_size = INPUT_SIZE
 
         network = nn.Sequential()
         prev_size = input_size
@@ -73,25 +94,43 @@ class Agent:
             print("Load successful!")
 
 
-    def evaluate_moves(self,B,moves,network):
-        evals = torch.zeros(len(moves))
-        for i in range(np.size(moves)):
+    def get_network(self,network):
+        if network == "q_network":
+            return self.q_network
+        elif network == "target_network":
+            return self.target_network
+        raise ValueError(f"unknown network {network}")
+
+    def build_move_inputs(self,B,moves,states,rewards):
+        """
+        Plays each move on a copy of B and writes the network input for the
+        resulting position into the rows of `states`, and the material gain
+        of the move into `rewards`. Each move is played only once.
+        """
+        turn = (B.toMove+1)%2
+        for k,move in enumerate(moves):
             B_next = board.Board(B)
-            B_next.makeMove(moves[i])
-            turn = (B.toMove+1)%2
-            evals[i] = self.evaluate(B_next,turn,network)
-        material_gains = self.calculate_rewards(moves,B)
-        evals += np2torch(material_gains)
-        return evals
+            B_next.makeMove(move)
+            B_next.flatten(out=states[k])
+            states[k,-1] = turn
+            rewards[k] = material_change(B_next)
+
+    def evaluate_moves(self,B,moves,network):
+        """Scores every move in one batched forward pass."""
+        n = len(moves)
+        if n == 0:
+            return torch.zeros(0)
+        states = np.empty((n,INPUT_SIZE),dtype=np.float32)
+        rewards = np.empty(n,dtype=np.float32)
+        self.build_move_inputs(B,moves,states,rewards)
+        vals = self.get_network(network)(np2torch(states)).squeeze(-1)
+        return vals + np2torch(rewards)
 
     def evaluate(self,B,turn,network):
-        state = B.flatten()
-        state = np.append(state,turn)
-        if network == "q_network":
-            val = self.q_network(np2torch(state))
-        elif network == "target_network":
-            val = self.target_network(np2torch(state))
-        return val
+        state = np.empty(INPUT_SIZE,dtype=np.float32)
+        B.flatten(out=state)
+        state[-1] = turn
+        return self.get_network(network)(np2torch(state))
 
     def calculate_rewards(self,moves,B=None):
         if B is None:
@@ -105,24 +144,11 @@ class Agent:
         """
         computes the material advantage before and after making the move
         """
-        out = 0
         if B is None:
             B = self.env
         B_next = board.Board(B)
         B_next.makeMove(move)
-        for i in range(BOARD_SIZE):
-            for j in range(BOARD_SIZE):
-                factor = 1.0
-                if B_next.color(i,j) == BLACK:
-                    factor = -1.0
-                val = PIECE_VALUE[(B_next.squares[i][j]+1)//2]
-                out += val * factor
-                factor = 1.0
-                if B.color(i,j) == BLACK:
-                    factor = -1.0
-                val = PIECE_VALUE[(B.squares[i][j]+1)//2]
-                out -= val * factor
-        return out
+        return material_change(B_next)
 
     def choose_move(self,moves):
         # factor = 1.0
@@ -140,10 +166,11 @@ class Agent:
         #     next_vals *= factor
         #     vals[i] = rewards[i] + np.min(next_vals)
 
-        vals = self.evaluate_moves(self.env,moves,"q_network")
+        with torch.no_grad():
+            vals = self.evaluate_moves(self.env,moves,"q_network")
         if self.env.toMove == BLACK:
             vals = -1.0*vals # Black wants to minimize
-        best_move = moves[torch.argmax(vals)]
+        best_move = moves[int(torch.argmax(vals))]
         return best_move
 
     def get_q_values(self, state, color, network):
@@ -162,16 +189,31 @@ class Agent:
                 list of torch tensors with len(out) = batch_size
         """
 
+        # Collect the moves of every board in the batch and evaluate all of
+        # the resulting positions in a single forward pass.
+        all_moves = [s.allLegalMoves(s.toMove) for s in state]
+        counts = [len(m) for m in all_moves]
+        total = sum(counts)
+        states = np.empty((total,INPUT_SIZE),dtype=np.float32)
+        rewards = np.empty(total,dtype=np.float32)
+        offset = 0
+        for s,moves,n in zip(state,all_moves,counts):
+            self.build_move_inputs(s,moves,states[offset:offset+n],rewards[offset:offset+n])
+            offset += n
+
+        if total > 0:
+            vals = self.get_network(network)(np2torch(states)).squeeze(-1)
+            vals = vals + np2torch(rewards)
+            chunks = torch.split(vals,counts)
+        else:
+            chunks = [torch.zeros(0) for _ in counts]
+
         out = []
-        
-        for s,c in zip(state,color):
-            moves = s.allLegalMoves(s.toMove)
-            move_evals = self.evaluate_moves(s,moves,network)
-            if move_evals.numel() == 0:
-                move_evals = torch.zeros(1) # would terminate prior so give zero value
-            q_vals = move_evals
+        for q_vals,c in zip(chunks,color):
+            if q_vals.numel() == 0:
+                q_vals = torch.zeros(1) # would terminate prior so give zero value
             if c == BLACK:
-                q_vals *= -1.0
+                q_vals = -q_vals
             out.append(q_vals)
 
         return out
