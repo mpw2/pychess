@@ -12,7 +12,7 @@ def main():
     starter = RandomAgent(B)
 
     #random_player = RandomAgent(B)
-    random_player = Agent(B,config.config_simpleagent())
+    random_player = Agent(B,config.config_simpleagent(train_iter=1))
     #random_player = Agent(B,config.config_simpleagent_v2(train_iter=5))
 
     engine = Agent(B,config.config_simpleagent())

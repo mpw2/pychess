@@ -18,12 +18,12 @@ class config_simpleagent_v2:
         self.record_freq = 5
         self.summary_freq = 1
 
-        self.load_path = "results/SimpleAgent_v2-10/model.weights"
-        if not train_iter is None:
-            self.load_path = "results/SimpleAgent_v2-{}/model.weights".format(
-                train_iter
-            )
-            self.training_iteration = train_iter + 1
+        #self.load_path = "results/SimpleAgent_v2-10/model.weights"
+        #if not train_iter is None:
+        #    self.load_path = "results/SimpleAgent_v2-{}/model.weights".format(
+        #        train_iter
+        #    )
+        #    self.training_iteration = train_iter + 1
         
         # model and training config
         self.saving_freq = 1000
@@ -55,7 +55,7 @@ class config_simpleagent_v2:
 class config_simpleagent:
     def __init__(self,train_iter=None):
         self.env_name = "SimpleAgent_v3"
-        self.training_iteration = 4
+        self.training_iteration = 5
         self.record = False
         self.output_path = "results/{}-{}/".format(
             self.env_name, self.training_iteration
@@ -68,7 +68,7 @@ class config_simpleagent:
         self.record_freq = 5
         self.summary_freq = 1
 
-        self.load_path = "results/SimpleAgent_v3-3/model.weights"
+        self.load_path = "results/SimpleAgent_v3-4/model.weights"
         if not train_iter is None:
             self.load_path = "results/SimpleAgent_v3-{}/model.weights".format(
                 train_iter

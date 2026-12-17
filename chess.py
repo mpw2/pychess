@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 
 import board
 import random
@@ -15,7 +15,8 @@ def main():
 
     starter = RandomAgent(B)
 
-    player = HumanAgent(B)
+    #player = HumanAgent(B)
+    player = RandomAgent(B)
 
     engine = Agent(B,config.config_simpleagent())
 
@@ -35,7 +36,9 @@ def main():
 
         move = None
         while(move is None):
-            move = player.choose_move()
+            #move = player.choose_move()
+            legal_moves = B.allLegalMoves(B.toMove)
+            move = player.choose_move(legal_moves)
             if not move in legal_moves:
                 move = None
                 print("That is an illegal move")
