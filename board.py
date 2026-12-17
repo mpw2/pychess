@@ -36,6 +36,7 @@ class Board:
         # what the most recent makeMove() captured / promoted (see makeMove)
         self.lastCaptured = 0
         self.lastPromotion = None
+        self.lastChanged = ()
 
     def reset(self):
         self.squares = [[0 for j in range(BOARD_SIZE)] for i in range(BOARD_SIZE)]
@@ -46,6 +47,7 @@ class Board:
         self.game_over = False
         self.lastCaptured = 0
         self.lastPromotion = None
+        self.lastChanged = ()
 
     def setUpPieces(self,position=None):
         if position is None:
@@ -157,9 +159,12 @@ class Board:
         # After a successful move, self.lastCaptured holds the square value
         # of the piece that was removed (0 if none) and self.lastPromotion
         # holds (old value, new value) for a promotion (None otherwise).
-        # This lets callers score a move without rescanning the board.
+        # self.lastChanged lists the (rank, file) squares whose contents
+        # changed. These let callers score and encode a move without
+        # rescanning the board.
         self.lastCaptured = 0
         self.lastPromotion = None
+        self.lastChanged = ()
         ij12 = [0,0,0,0]
         c = 0
         isPawn = True
@@ -195,6 +200,7 @@ class Board:
             return False
 
         captured = self.squares[ij12[3]][ij12[2]]
+        changed = [(ij12[1],ij12[0]), (ij12[3],ij12[2])]
         # only a pawn moving onto the en passant square captures en passant
         if isPawn and SQUARE_NAME[ij12[3]][ij12[2]] == self.enPassantTarget:
             if self.toMove == WHITE:
@@ -203,6 +209,7 @@ class Board:
                 ep_i = ij12[3]+1
             captured = self.squares[ep_i][ij12[2]]
             self.squares[ep_i][ij12[2]] = 0
+            changed.append((ep_i,ij12[2]))
         self.lastCaptured = captured if captured > 0 else 0
 
         self.enPassantTarget = None
@@ -231,6 +238,7 @@ class Board:
 
         self.squares[ij12[3]][ij12[2]] = value
         self.squares[ij12[1]][ij12[0]] = 0
+        self.lastChanged = changed
 
         if self.toMove == WHITE:
             self.toMove = BLACK

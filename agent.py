@@ -106,13 +106,24 @@ class Agent:
         Plays each move on a copy of B and writes the network input for the
         resulting position into the rows of `states`, and the material gain
         of the move into `rewards`. Each move is played only once.
+
+        Every row starts as a copy of B's encoding; only the squares the
+        move changed (B_next.lastChanged) are re-encoded.
         """
-        turn = (B.toMove+1)%2
+        n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
+        states[:,:n_sq] = B.flatten()
+        states[:,n_sq:] = (B.toMove+1)%2
         for k,move in enumerate(moves):
             B_next = board.Board(B)
             B_next.makeMove(move)
-            B_next.flatten(out=states[k])
-            states[k,-1] = turn
+            row = states[k]
+            squares = B_next.squares
+            for i,j in B_next.lastChanged:
+                o = (i*BOARD_SIZE+j)*NUM_PIECES
+                row[o:o+NUM_PIECES] = 0.0
+                v = squares[i][j]
+                if v > 0:
+                    row[o+v-1] = 1.0
             rewards[k] = material_change(B_next)
 
     def move_inputs(self,B,moves):
