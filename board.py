@@ -300,6 +300,14 @@ class Board:
             return fi,fj,ti,tj,value,new_value,captured,(cap_i,tj)
         return fi,fj,ti,tj,value,new_value,0,None
 
+    def moveName(self,move):
+        """The written form of a move from this position, e.g. "Ng1f3"."""
+        return move
+
+    def parseMove(self,text):
+        """The move written as `text` (as moveName writes it)."""
+        return text
+
     def hasPiece(self,i,j):
         if i < 0 or i >= BOARD_SIZE:
             return False
