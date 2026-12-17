@@ -10,6 +10,7 @@ from constants import *
 import board
 from agent import Agent
 from random_agent import RandomAgent
+from greedy_agent import GreedyAgent
 import config
 
 N_GAMES = 100     # games per series (engine as white, then engine as black)
@@ -27,9 +28,10 @@ def make_players(B):
     """Players for the evaluation, all sharing the board B."""
     starter = RandomAgent(B)
 
-    #random_player = RandomAgent(B)
-    random_player = Agent(B,config.config_simpleagent(train_iter=11))
+    random_player = RandomAgent(B)
+    #random_player = Agent(B,config.config_simpleagent(train_iter=11))
     #random_player = Agent(B,config.config_simpleagent_v2(train_iter=5))
+    #random_player = GreedyAgent(B)
 
     engine = Agent(B,config.config_simpleagent())
 

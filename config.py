@@ -58,7 +58,7 @@ class config_simpleagent_v2:
 class config_simpleagent:
     def __init__(self,train_iter=None):
         self.env_name = "SimpleAgent_v3"
-        self.training_iteration = 12
+        self.training_iteration = 13
         self.record = False
         self.output_path = "results/{}-{}/".format(
             self.env_name, self.training_iteration
@@ -71,7 +71,7 @@ class config_simpleagent:
         self.record_freq = 5
         self.summary_freq = 1
 
-        self.load_path = "results/SimpleAgent_v3-11/model.weights"
+        self.load_path = "results/SimpleAgent_v3-12/model.weights"
         if not train_iter is None:
             self.load_path = "results/SimpleAgent_v3-{}/model.weights".format(
                 train_iter
