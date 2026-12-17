@@ -142,30 +142,32 @@ class Agent:
         states[off_rows,off_cols] = 0.0
         states[on_rows,on_cols] = 1.0
 
-    def build_inputs_for_positions(self,boards,moves_lists,states,rewards):
+    def reply_changes(self,boards,moves_lists):
         """
-        build_move_inputs for several positions at once: the rows of
-        `states` and `rewards` hold the moves of boards[0], then those of
-        boards[1], and so on.
+        What every move of several positions changes in the network input,
+        worked out with array operations over all the moves together.
 
-        Everything is done with array operations over all the moves
-        together. Each row starts as its position's encoding; then the
-        moving piece is switched off on its square, a captured piece (en
-        passant included) is switched off on its square, and the piece
-        that lands (the promoted piece for a promotion) is switched on at
-        the destination. This gives exactly the encoding of the position
-        after the move without playing it.
+        Returns (counts, owner, base, off_a, off_b, on, rewards):
+            counts: number of moves of each position
+            owner:  index of the position each move belongs to
+            base:   (k, INPUT_SIZE) encoding of each position, with the turn
+                    bit already set for the side that moves next
+            off_a:  input entry switched off by each move (the moving piece)
+            off_b:  second entry switched off (a captured piece, en passant
+                    included), or -1 if nothing is captured
+            on:     entry switched on (the piece that lands, promoted or not)
+            rewards: material gain of each move
+        Applying these to base[owner] gives exactly the encoding of the
+        position after each move, without playing it.
         """
         counts = [len(m) for m in moves_lists]
         total = sum(counts)
-        if total == 0:
-            return
         k = len(boards)
         n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
         sq = np.array([b.sq for b in boards],dtype=np.int64)        # (k, 64)
         to_move = np.array([b.toMove for b in boards],dtype=np.int64)
         ep = np.array([b.ep for b in boards],dtype=np.int64)
-        owner = np.repeat(np.arange(k),counts)                       # position of each move
+        owner = np.repeat(np.arange(k),counts)
         moves = np.fromiter(itertools.chain.from_iterable(moves_lists),
                             dtype=np.int64,count=total)
         frm = moves & 63
@@ -181,28 +183,69 @@ class Agent:
         captured = sq[owner,cap_sq]
         new_value = np.where(promotion > 0, (value+1) % 2 + promotion, value)
 
-        # each position's own encoding, then copied to the rows of its moves
-        base = np.zeros((k,BOARD_SIZE*BOARD_SIZE,NUM_PIECES),dtype=np.float32)
+        base = np.zeros((k,INPUT_SIZE),dtype=np.float32)
         pk,ps = np.nonzero(sq > 0)
-        base[pk,ps,sq[pk,ps]-1] = 1.0
-        base = base.reshape(k,n_sq)
+        base[pk,ps*NUM_PIECES + sq[pk,ps]-1] = 1.0
+        base[:,n_sq] = (to_move+1) % 2
+
+        off_a = frm*NUM_PIECES + value-1
+        off_b = np.where(captured > 0, cap_sq*NUM_PIECES + captured-1, -1)
+        on = to*NUM_PIECES + new_value-1
+        rewards = -SIGNED_VALUE[captured] \
+                  + np.where(new_value != value,
+                             SIGNED_VALUE[new_value] - SIGNED_VALUE[value], 0.0)
+        return counts, owner, base, off_a, off_b, on, rewards.astype(np.float32)
+
+    def build_inputs_for_positions(self,boards,moves_lists,states,rewards):
+        """
+        build_move_inputs for several positions at once: the rows of
+        `states` and `rewards` hold the moves of boards[0], then those of
+        boards[1], and so on. See reply_changes.
+        """
+        if sum(len(m) for m in moves_lists) == 0:
+            return
+        counts, owner, base, off_a, off_b, on, r = self.reply_changes(boards,moves_lists)
         start = 0
         for p,n in enumerate(counts):
             # a broadcast copy per position is faster than one gather
-            states[start:start+n,:n_sq] = base[p]
+            states[start:start+n] = base[p]
             start += n
-        states[:,n_sq] = ((to_move+1) % 2)[owner]
+        rows = np.arange(len(owner))
+        states[rows,off_a] = 0.0
+        has_capture = off_b >= 0
+        states[rows[has_capture],off_b[has_capture]] = 0.0
+        states[rows,on] = 1.0
+        rewards[:] = r
 
-        rows = np.arange(total)
-        states[rows,frm*NUM_PIECES + value-1] = 0.0
-        has_capture = captured > 0
-        states[rows[has_capture],
-               cap_sq[has_capture]*NUM_PIECES + captured[has_capture]-1] = 0.0
-        states[rows,to*NUM_PIECES + new_value-1] = 1.0
+    def score_replies(self,boards,moves_lists,network):
+        """
+        Network value + material gain of every move of several positions,
+        in the order build_inputs_for_positions lays them out. For use
+        without gradients (inside torch.no_grad).
 
-        rewards[:] = -SIGNED_VALUE[captured] \
-                     + np.where(new_value != value,
-                                SIGNED_VALUE[new_value] - SIGNED_VALUE[value], 0.0)
+        Each input differs from its position's encoding in at most three
+        entries, so the first layer is computed once per position and
+        then corrected per move by subtracting the weight columns of the
+        entries switched off and adding the one switched on. This replaces
+        a (moves x inputs x hidden) product with (positions x inputs x
+        hidden) plus a few column additions per move, the same idea as the
+        "efficiently updatable" networks used by chess engines. The result
+        equals the full forward pass up to float rounding.
+        """
+        counts, owner, base, off_a, off_b, on, rewards = self.reply_changes(boards,moves_lists)
+        net = self.get_network(network)
+        first = net[0]
+        cols = first.weight.t()                                  # (inputs, hidden)
+        index = lambda a: torch.from_numpy(a).to(cols.device)
+        h = first(np2torch(base))                                # (k, hidden)
+        h = h[index(owner)]
+        h -= cols[index(off_a)]
+        h += cols[index(on)]
+        has_capture = off_b >= 0
+        if has_capture.any():
+            h[index(np.nonzero(has_capture)[0])] -= cols[index(off_b[has_capture])]
+        vals = net[1:](h).squeeze(-1)
+        return vals + np2torch(rewards)
 
     def move_inputs(self,B,moves):
         """
@@ -299,14 +342,11 @@ class Agent:
 
         if searched:
             counts = [len(next_moves) for _,_,next_moves in searched]
-            total = sum(counts)
-            states = np.empty((total,INPUT_SIZE),dtype=np.float32)
-            rewards = np.empty(total,dtype=np.float32)
-            self.build_inputs_for_positions([B_next for _,B_next,_ in searched],
-                                            [next_moves for _,_,next_moves in searched],
-                                            states,rewards)
             with torch.no_grad():
-                reply_vals = factor * self.score_inputs(states,rewards,"q_network")
+                reply_vals = factor * self.score_replies(
+                    [B_next for _,B_next,_ in searched],
+                    [next_moves for _,_,next_moves in searched],
+                    "q_network")
             # opponent's best reply = the minimum over each candidate's block
             starts = np.cumsum([0] + counts[:-1])
             best_replies = np.minimum.reduceat(reply_vals.cpu().numpy(),starts)

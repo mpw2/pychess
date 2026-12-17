@@ -67,6 +67,24 @@ def test_encodings_for_many_positions():
         assert np.array_equal(states, np.concatenate([x for x, _ in one])), f"game {game}"
         assert np.array_equal(rewards, np.concatenate([r for _, r in one])), f"game {game}"
 
+def test_score_replies_matches_full_network():
+    # the incremental first layer gives the same values as the full forward
+    # pass, with the network size used for real training
+    import numpy as np, torch
+    A = cases.make_agent(n_layers=2, layers_size=[768, 64], value_scale=cases.CHOICE_VALUE_SCALE)
+    for game in range(10):
+        positions = [(board.Board(B), moves) for B, moves in cases.game_positions(game)]
+        boards = [B for B, _ in positions]
+        moves_lists = [moves for _, moves in positions]
+        total = sum(len(m) for m in moves_lists)
+        states = np.empty((total, cases.agent.INPUT_SIZE), dtype=np.float32)
+        rewards = np.empty(total, dtype=np.float32)
+        A.build_inputs_for_positions(boards, moves_lists, states, rewards)
+        with torch.no_grad():
+            full = A.score_inputs(states, rewards, "q_network")
+            fast = A.score_replies(boards, moves_lists, "q_network")
+        assert torch.allclose(full, fast, rtol=1e-4, atol=1e-4), f"game {game}"
+
 def test_choices_one_ply():
     A = cases.make_agent(two_ply_search=False, value_scale=cases.CHOICE_VALUE_SCALE)
     for game, expected in enumerate(REFERENCE["choices_one_ply"]):
