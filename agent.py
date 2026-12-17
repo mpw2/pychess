@@ -198,6 +198,9 @@ class Agent:
         value after the opponent's best reply, all from the mover's point
         of view, and plays the best one. This is the same quantity the
         training targets use: reward + gamma * min over replies.
+
+        Every reply to every candidate move is encoded into one array and
+        scored in a single forward pass.
         """
         factor = 1.0
         if self.env.toMove == BLACK:
@@ -205,22 +208,37 @@ class Agent:
         gamma = self.config.gamma
 
         vals = np.zeros(len(moves))
-        with torch.no_grad():
-            for i,m in enumerate(moves):
-                B_next = board.Board(self.env)
-                B_next.makeMove(m)
-                reward = factor * material_change(B_next)
-                if B_next.game_over:
-                    # capturing the king ends the game: no reply to count
-                    vals[i] = reward
-                    continue
-                next_moves = B_next.allLegalMoves(B_next.toMove)
-                if len(next_moves) == 0:
-                    # no legal replies: the reply value is 0, as in training
-                    vals[i] = reward
-                    continue
-                next_vals = factor * self.evaluate_moves(B_next,next_moves,"q_network")
-                vals[i] = reward + gamma * float(torch.min(next_vals))
+        searched = []   # (candidate index, position after it, its replies)
+        for i,m in enumerate(moves):
+            B_next = board.Board(self.env)
+            B_next.makeMove(m)
+            vals[i] = factor * material_change(B_next)
+            if B_next.game_over:
+                # capturing the king ends the game: no reply to count
+                continue
+            next_moves = B_next.allLegalMoves(B_next.toMove)
+            if len(next_moves) == 0:
+                # no legal replies: the reply value is 0, as in training
+                continue
+            searched.append((i,B_next,next_moves))
+
+        if searched:
+            counts = [len(next_moves) for _,_,next_moves in searched]
+            total = sum(counts)
+            states = np.empty((total,INPUT_SIZE),dtype=np.float32)
+            rewards = np.empty(total,dtype=np.float32)
+            offset = 0
+            for (_,B_next,next_moves),n in zip(searched,counts):
+                self.build_move_inputs(B_next,next_moves,
+                        states[offset:offset+n],rewards[offset:offset+n])
+                offset += n
+            with torch.no_grad():
+                reply_vals = factor * self.score_inputs(states,rewards,"q_network")
+            # opponent's best reply = the minimum over each candidate's block
+            starts = np.cumsum([0] + counts[:-1])
+            best_replies = np.minimum.reduceat(reply_vals.cpu().numpy(),starts)
+            idx = [i for i,_,_ in searched]
+            vals[idx] += gamma * best_replies
 
         # vals are already from the mover's point of view, so no flip for black
         return moves[int(np.argmax(vals))]
