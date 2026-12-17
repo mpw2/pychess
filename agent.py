@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 from collections import deque
+import itertools
 import os
 from pathlib import Path
 import pickle
@@ -26,6 +27,9 @@ def signed_value(square):
         return 0.0
     val = PIECE_VALUE[(square+1)//2]
     return val if (square+1) % 2 == WHITE else -val
+
+# signed_value of every square value, for looking up many at once
+SIGNED_VALUE = np.array([signed_value(v) for v in range(NUM_PIECES+1)],dtype=np.float32)
 
 def material_change(B_after):
     """
@@ -113,7 +117,9 @@ class Agent:
         Every row starts as a copy of B's encoding. Board.moveEffects says
         what each move changes without copying the board or playing the
         move, so only those entries are switched off and on, in one batched
-        assignment per call.
+        assignment per call. For one position this per-move loop is
+        faster than build_inputs_for_positions, whose NumPy calls have a
+        fixed cost that only pays off over many moves.
         """
         n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
         states[:,:n_sq] = B.flatten()
@@ -135,6 +141,68 @@ class Agent:
             rewards[k] = reward
         states[off_rows,off_cols] = 0.0
         states[on_rows,on_cols] = 1.0
+
+    def build_inputs_for_positions(self,boards,moves_lists,states,rewards):
+        """
+        build_move_inputs for several positions at once: the rows of
+        `states` and `rewards` hold the moves of boards[0], then those of
+        boards[1], and so on.
+
+        Everything is done with array operations over all the moves
+        together. Each row starts as its position's encoding; then the
+        moving piece is switched off on its square, a captured piece (en
+        passant included) is switched off on its square, and the piece
+        that lands (the promoted piece for a promotion) is switched on at
+        the destination. This gives exactly the encoding of the position
+        after the move without playing it.
+        """
+        counts = [len(m) for m in moves_lists]
+        total = sum(counts)
+        if total == 0:
+            return
+        k = len(boards)
+        n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
+        sq = np.array([b.sq for b in boards],dtype=np.int64)        # (k, 64)
+        to_move = np.array([b.toMove for b in boards],dtype=np.int64)
+        ep = np.array([b.ep for b in boards],dtype=np.int64)
+        owner = np.repeat(np.arange(k),counts)                       # position of each move
+        moves = np.fromiter(itertools.chain.from_iterable(moves_lists),
+                            dtype=np.int64,count=total)
+        frm = moves & 63
+        to = (moves >> 6) & 63
+        promotion = moves >> 12
+
+        value = sq[owner,frm]
+        # en passant: a pawn moving onto the target captures the pawn behind it
+        cap_sq = to.copy()
+        is_ep = ((value+1) >> 1 == 1) & (to == ep[owner])
+        if is_ep.any():
+            cap_sq[is_ep] += np.where(to_move[owner[is_ep]] == WHITE, -BOARD_SIZE, BOARD_SIZE)
+        captured = sq[owner,cap_sq]
+        new_value = np.where(promotion > 0, (value+1) % 2 + promotion, value)
+
+        # each position's own encoding, then copied to the rows of its moves
+        base = np.zeros((k,BOARD_SIZE*BOARD_SIZE,NUM_PIECES),dtype=np.float32)
+        pk,ps = np.nonzero(sq > 0)
+        base[pk,ps,sq[pk,ps]-1] = 1.0
+        base = base.reshape(k,n_sq)
+        start = 0
+        for p,n in enumerate(counts):
+            # a broadcast copy per position is faster than one gather
+            states[start:start+n,:n_sq] = base[p]
+            start += n
+        states[:,n_sq] = ((to_move+1) % 2)[owner]
+
+        rows = np.arange(total)
+        states[rows,frm*NUM_PIECES + value-1] = 0.0
+        has_capture = captured > 0
+        states[rows[has_capture],
+               cap_sq[has_capture]*NUM_PIECES + captured[has_capture]-1] = 0.0
+        states[rows,to*NUM_PIECES + new_value-1] = 1.0
+
+        rewards[:] = -SIGNED_VALUE[captured] \
+                     + np.where(new_value != value,
+                                SIGNED_VALUE[new_value] - SIGNED_VALUE[value], 0.0)
 
     def move_inputs(self,B,moves):
         """
@@ -234,11 +302,9 @@ class Agent:
             total = sum(counts)
             states = np.empty((total,INPUT_SIZE),dtype=np.float32)
             rewards = np.empty(total,dtype=np.float32)
-            offset = 0
-            for (_,B_next,next_moves),n in zip(searched,counts):
-                self.build_move_inputs(B_next,next_moves,
-                        states[offset:offset+n],rewards[offset:offset+n])
-                offset += n
+            self.build_inputs_for_positions([B_next for _,B_next,_ in searched],
+                                            [next_moves for _,_,next_moves in searched],
+                                            states,rewards)
             with torch.no_grad():
                 reply_vals = factor * self.score_inputs(states,rewards,"q_network")
             # opponent's best reply = the minimum over each candidate's block
@@ -271,13 +337,20 @@ class Agent:
         # Evaluate the moves of every board in the batch in a single
         # forward pass.
         if move_inputs is None:
-            move_inputs = [self.move_inputs(s,s.allLegalMoves(s.toMove)) for s in state]
-        counts = [len(r) for _,r in move_inputs]
-        total = sum(counts)
+            moves_lists = [s.allLegalMoves(s.toMove) for s in state]
+            counts = [len(m) for m in moves_lists]
+            total = sum(counts)
+            states = np.empty((total,INPUT_SIZE),dtype=np.float32)
+            rewards = np.empty(total,dtype=np.float32)
+            self.build_inputs_for_positions(state,moves_lists,states,rewards)
+        else:
+            counts = [len(r) for _,r in move_inputs]
+            total = sum(counts)
+            if total > 0:
+                states = np.concatenate([x for x,_ in move_inputs])
+                rewards = np.concatenate([r for _,r in move_inputs])
 
         if total > 0:
-            states = np.concatenate([x for x,_ in move_inputs])
-            rewards = np.concatenate([r for _,r in move_inputs])
             chunks = torch.split(self.score_inputs(states,rewards,network),counts)
         else:
             chunks = [torch.zeros(0) for _ in counts]

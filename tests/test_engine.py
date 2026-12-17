@@ -50,6 +50,23 @@ def test_encodings():
     for game, expected in enumerate(REFERENCE["encodings"]):
         assert cases.encoding_case(A, game) == expected, f"game {game}"
 
+def test_encodings_for_many_positions():
+    # the multi-position encoder gives exactly the same rows as encoding
+    # each position on its own
+    import numpy as np
+    A = cases.make_agent()
+    for game in range(40):
+        positions = [(board.Board(B), moves) for B, moves in cases.game_positions(game)]
+        boards = [B for B, _ in positions]
+        moves_lists = [moves for _, moves in positions]
+        total = sum(len(m) for m in moves_lists)
+        states = np.empty((total, cases.agent.INPUT_SIZE), dtype=np.float32)
+        rewards = np.empty(total, dtype=np.float32)
+        A.build_inputs_for_positions(boards, moves_lists, states, rewards)
+        one = [A.move_inputs(B, m) for B, m in zip(boards, moves_lists)]
+        assert np.array_equal(states, np.concatenate([x for x, _ in one])), f"game {game}"
+        assert np.array_equal(rewards, np.concatenate([r for _, r in one])), f"game {game}"
+
 def test_choices_one_ply():
     A = cases.make_agent(two_ply_search=False, value_scale=cases.CHOICE_VALUE_SCALE)
     for game, expected in enumerate(REFERENCE["choices_one_ply"]):
