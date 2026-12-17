@@ -106,28 +106,36 @@ class Agent:
 
     def build_move_inputs(self,B,moves,states,rewards):
         """
-        Plays each move on a copy of B and writes the network input for the
-        resulting position into the rows of `states`, and the material gain
-        of the move into `rewards`. Each move is played only once.
+        Writes the network input for the position after each move from B
+        into the rows of `states`, and the material gain of the move into
+        `rewards`.
 
-        Every row starts as a copy of B's encoding; only the squares the
-        move changed (B_next.lastChanged) are re-encoded.
+        Every row starts as a copy of B's encoding. Board.moveEffects says
+        what each move changes without copying the board or playing the
+        move, so only those entries are switched off and on, in one batched
+        assignment per call.
         """
         n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
         states[:,:n_sq] = B.flatten()
         states[:,n_sq:] = (B.toMove+1)%2
+        off_rows, off_cols, on_rows, on_cols = [], [], [], []
         for k,move in enumerate(moves):
-            B_next = board.Board(B)
-            B_next.makeMove(move)
-            row = states[k]
-            squares = B_next.squares
-            for i,j in B_next.lastChanged:
-                o = (i*BOARD_SIZE+j)*NUM_PIECES
-                row[o:o+NUM_PIECES] = 0.0
-                v = squares[i][j]
-                if v > 0:
-                    row[o+v-1] = 1.0
-            rewards[k] = material_change(B_next)
+            fi,fj,ti,tj,value,new_value,captured,cap_sq = B.moveEffects(move)
+            off_rows.append(k)
+            off_cols.append((fi*BOARD_SIZE+fj)*NUM_PIECES + value-1)
+            reward = 0.0
+            if captured:
+                ci,cj = cap_sq
+                off_rows.append(k)
+                off_cols.append((ci*BOARD_SIZE+cj)*NUM_PIECES + captured-1)
+                reward -= signed_value(captured)
+            on_rows.append(k)
+            on_cols.append((ti*BOARD_SIZE+tj)*NUM_PIECES + new_value-1)
+            if new_value != value:
+                reward += signed_value(new_value) - signed_value(value)
+            rewards[k] = reward
+        states[off_rows,off_cols] = 0.0
+        states[on_rows,on_cols] = 1.0
 
     def move_inputs(self,B,moves):
         """

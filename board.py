@@ -15,6 +15,42 @@ _ROOK_STEPS = ((1,0),(-1,0),(0,1),(0,-1))
 _QUEEN_STEPS = _ROOK_STEPS + _BISHOP_STEPS
 _SLIDER_STEPS = {_BISHOP: _BISHOP_STEPS, _ROOK: _ROOK_STEPS, _QUEEN: _QUEEN_STEPS}
 _PROMOTIONS = ("=Q","=R","=B","=N")
+_PROMOTE_PIECE = {"Q": QUEEN, "R": ROOK, "B": BISHOP, "N": KNIGHT}
+
+_parse_cache = {}
+
+def parse_move(notation):
+    """
+    (from rank, from file, to rank, to file, is pawn move, promotion piece
+    or None) for a move string, read the same way makeMove reads it.
+    Results are cached: the same move strings come up over and over.
+    """
+    parsed = _parse_cache.get(notation)
+    if parsed is None:
+        ij12 = [0,0,0,0]
+        c = 0
+        isPawn = True
+        promote = None
+        isPromotion = False
+        for s in notation:
+            if isPromotion:
+                promote = _PROMOTE_PIECE.get(s)
+                continue
+            if s in "NBRQK":
+                isPawn = False
+            elif s in "x":
+                pass
+            elif s in "=":
+                isPromotion = True
+            elif s in FILE_NAME:
+                ij12[c] = FILE_NAME.index(s)
+                c += 1
+            else:
+                ij12[c] = int(s)-1
+                c += 1
+        parsed = (ij12[1], ij12[0], ij12[3], ij12[2], isPawn, promote)
+        _parse_cache[notation] = parsed
+    return parsed
 
 class Board:
     
@@ -36,7 +72,6 @@ class Board:
         # what the most recent makeMove() captured / promoted (see makeMove)
         self.lastCaptured = 0
         self.lastPromotion = None
-        self.lastChanged = ()
 
     def reset(self):
         self.squares = [[0 for j in range(BOARD_SIZE)] for i in range(BOARD_SIZE)]
@@ -47,7 +82,6 @@ class Board:
         self.game_over = False
         self.lastCaptured = 0
         self.lastPromotion = None
-        self.lastChanged = ()
 
     def setUpPieces(self,position=None):
         if position is None:
@@ -159,12 +193,9 @@ class Board:
         # After a successful move, self.lastCaptured holds the square value
         # of the piece that was removed (0 if none) and self.lastPromotion
         # holds (old value, new value) for a promotion (None otherwise).
-        # self.lastChanged lists the (rank, file) squares whose contents
-        # changed. These let callers score and encode a move without
-        # rescanning the board.
+        # These let callers score a move without rescanning the board.
         self.lastCaptured = 0
         self.lastPromotion = None
-        self.lastChanged = ()
         ij12 = [0,0,0,0]
         c = 0
         isPawn = True
@@ -200,7 +231,6 @@ class Board:
             return False
 
         captured = self.squares[ij12[3]][ij12[2]]
-        changed = [(ij12[1],ij12[0]), (ij12[3],ij12[2])]
         # only a pawn moving onto the en passant square captures en passant
         if isPawn and SQUARE_NAME[ij12[3]][ij12[2]] == self.enPassantTarget:
             if self.toMove == WHITE:
@@ -209,7 +239,6 @@ class Board:
                 ep_i = ij12[3]+1
             captured = self.squares[ep_i][ij12[2]]
             self.squares[ep_i][ij12[2]] = 0
-            changed.append((ep_i,ij12[2]))
         self.lastCaptured = captured if captured > 0 else 0
 
         self.enPassantTarget = None
@@ -238,7 +267,6 @@ class Board:
 
         self.squares[ij12[3]][ij12[2]] = value
         self.squares[ij12[1]][ij12[0]] = 0
-        self.lastChanged = changed
 
         if self.toMove == WHITE:
             self.toMove = BLACK
@@ -248,6 +276,29 @@ class Board:
         self.moveNum += 1
 
         return True
+
+    def moveEffects(self,notation):
+        """
+        What makeMove(notation) would do, without changing the board:
+        (from rank, from file, to rank, to file, value of the moving piece,
+        value placed on the destination (differs for a promotion), value of
+        the captured piece or 0, (rank, file) of the captured piece or None).
+        Assumes a legal move for the side to move, as from allLegalMoves.
+        """
+        fi,fj,ti,tj,isPawn,promote = parse_move(notation)
+        squares = self.squares
+        value = squares[fi][fj]
+        cap_i = ti
+        if isPawn and SQUARE_NAME[ti][tj] == self.enPassantTarget:
+            # en passant: the captured pawn is behind the destination
+            cap_i = ti-1 if self.toMove == WHITE else ti+1
+        captured = squares[cap_i][tj]
+        new_value = value
+        if promote is not None:
+            new_value = (value+1)%2 + promote
+        if captured > 0:
+            return fi,fj,ti,tj,value,new_value,captured,(cap_i,tj)
+        return fi,fj,ti,tj,value,new_value,0,None
 
     def hasPiece(self,i,j):
         if i < 0 or i >= BOARD_SIZE:
