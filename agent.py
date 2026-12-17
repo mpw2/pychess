@@ -120,17 +120,16 @@ class Agent:
         states[:,n_sq:] = (B.toMove+1)%2
         off_rows, off_cols, on_rows, on_cols = [], [], [], []
         for k,move in enumerate(moves):
-            fi,fj,ti,tj,value,new_value,captured,cap_sq = B.moveEffects(move)
+            frm,to,value,new_value,captured,cap_sq = B.moveEffects(move)
             off_rows.append(k)
-            off_cols.append((fi*BOARD_SIZE+fj)*NUM_PIECES + value-1)
+            off_cols.append(frm*NUM_PIECES + value-1)
             reward = 0.0
             if captured:
-                ci,cj = cap_sq
                 off_rows.append(k)
-                off_cols.append((ci*BOARD_SIZE+cj)*NUM_PIECES + captured-1)
+                off_cols.append(cap_sq*NUM_PIECES + captured-1)
                 reward -= signed_value(captured)
             on_rows.append(k)
-            on_cols.append((ti*BOARD_SIZE+tj)*NUM_PIECES + new_value-1)
+            on_cols.append(to*NUM_PIECES + new_value-1)
             if new_value != value:
                 reward += signed_value(new_value) - signed_value(value)
             rewards[k] = reward
@@ -555,7 +554,7 @@ def main():
 
     legal_moves = B.allLegalMoves(B.toMove)
     values = engine.evaluate_moves(B,legal_moves,"q_network")
-    zipped = zip(legal_moves, values)
+    zipped = zip([B.moveName(m) for m in legal_moves], values)
     for m,v in sorted(zipped, key=lambda x: x[1], reverse=True):
         print(f"eval({m}) = {v}")
 
@@ -575,7 +574,7 @@ def main():
 
     legal_moves = B.allLegalMoves(B.toMove)
     values = engine.evaluate_moves(B,legal_moves,"q_network")
-    zipped = zip(legal_moves, values)
+    zipped = zip([B.moveName(m) for m in legal_moves], values)
     for m,v in sorted(zipped, key=lambda x: x[1], reverse=True):
         print(f"eval({m}) = {v}")
 

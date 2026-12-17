@@ -44,8 +44,8 @@ def main():
         
         #move = engine.choose_move(legal_moves)
 
-        move1 = move
-        B.makeMove(move1)
+        move1 = B.moveName(move)
+        B.makeMove(move)
         last_to_move = WHITE
 
         if B.game_over:
@@ -63,8 +63,8 @@ def main():
         
         move = engine.choose_move(legal_moves)
 
-        move2 = move
-        B.makeMove(move2)
+        move2 = B.moveName(move)
+        B.makeMove(move)
         last_to_move = BLACK
 
         print(f"{n}. {move1} {move2}")
@@ -85,24 +85,30 @@ def test():
         n += 1
         movelist = B.allLegalMoves(1)
         move = random.choice(movelist)
+        name = B.moveName(move)
         e = B.makeMove(move)
         if not e:
             print("Move failed...")
+        move = name
         if B.game_over == True:
             print(str(n+1)+". "+move)
             continue
         movelist = B.allLegalMoves(0)
         move2 = random.choice(movelist)
+        name = B.moveName(move2)
         e = B.makeMove(move2)
         if not e:
             print("Move failed...")
+        move2 = name
         print(str(n+1)+". "+move+" "+move2)
 
 
     B2 = board.Board(B)
     movelist = B2.allLegalMoves(WHITE)
     move = random.choice(movelist)
+    name = B2.moveName(move)
     e = B2.makeMove(move)
+    move = name
     
     print(B)
 
@@ -123,9 +129,9 @@ def test():
     B3.makeMove("f7f6")
     B3.makeMove("d6d7")
     B3.makeMove("Ke8f7")
-    print(B3.legalMoves(*B3.not2idx("d7")))
+    print([B3.moveName(m) for m in B3.legalMoves(*B3.not2idx("d7"))])
     B3.makeMove("d7xc8=Q")
-    print(B3.legalMoves(*B3.not2idx("c8")))
+    print([B3.moveName(m) for m in B3.legalMoves(*B3.not2idx("c8"))])
     print(B3)
 
 if __name__ == "__main__":
