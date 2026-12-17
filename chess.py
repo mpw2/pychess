@@ -36,9 +36,8 @@ def main():
 
         move = None
         while(move is None):
-            move = player.choose_move()
-            #legal_moves = B.allLegalMoves(B.toMove)
-            #move = player.choose_move(legal_moves)
+            legal_moves = B.allLegalMoves(B.toMove)
+            move = player.choose_move(legal_moves)
             if not move in legal_moves:
                 move = None
                 print("That is an illegal move")
