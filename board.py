@@ -1,21 +1,77 @@
 from constants import *
 import numpy as np
 
+# Square names indexed as SQUARE_NAME[rank][file], e.g. SQUARE_NAME[3][4] == "e4"
+SQUARE_NAME = [[FILE_NAME[j] + str(i+1) for j in range(BOARD_SIZE)]
+               for i in range(BOARD_SIZE)]
+
+# Piece type index used by move generation: (square value + 1) // 2
+_PAWN, _KNIGHT, _BISHOP, _ROOK, _QUEEN, _KING = range(1, 7)
+_PIECE_LETTER = {_KNIGHT: "N", _BISHOP: "B", _ROOK: "R", _QUEEN: "Q", _KING: "K"}
+
+_KNIGHT_STEPS = ((2,1),(2,-1),(-2,1),(-2,-1),(1,2),(-1,2),(1,-2),(-1,-2))
+_BISHOP_STEPS = ((1,1),(1,-1),(-1,1),(-1,-1))
+_ROOK_STEPS = ((1,0),(-1,0),(0,1),(0,-1))
+_QUEEN_STEPS = _ROOK_STEPS + _BISHOP_STEPS
+_SLIDER_STEPS = {_BISHOP: _BISHOP_STEPS, _ROOK: _ROOK_STEPS, _QUEEN: _QUEEN_STEPS}
+_PROMOTIONS = ("=Q","=R","=B","=N")
+_PROMOTE_PIECE = {"Q": QUEEN, "R": ROOK, "B": BISHOP, "N": KNIGHT}
+
+_parse_cache = {}
+
+def parse_move(notation):
+    """
+    (from rank, from file, to rank, to file, is pawn move, promotion piece
+    or None) for a move string, read the same way makeMove reads it.
+    Results are cached: the same move strings come up over and over.
+    """
+    parsed = _parse_cache.get(notation)
+    if parsed is None:
+        ij12 = [0,0,0,0]
+        c = 0
+        isPawn = True
+        promote = None
+        isPromotion = False
+        for s in notation:
+            if isPromotion:
+                promote = _PROMOTE_PIECE.get(s)
+                continue
+            if s in "NBRQK":
+                isPawn = False
+            elif s in "x":
+                pass
+            elif s in "=":
+                isPromotion = True
+            elif s in FILE_NAME:
+                ij12[c] = FILE_NAME.index(s)
+                c += 1
+            else:
+                ij12[c] = int(s)-1
+                c += 1
+        parsed = (ij12[1], ij12[0], ij12[3], ij12[2], isPawn, promote)
+        _parse_cache[notation] = parsed
+    return parsed
+
 class Board:
     
     def __init__(self,position=None):
-        self.squares = [[0 for j in range(BOARD_SIZE)] for i in range(BOARD_SIZE)]
-        self.setUpPieces(position)
         if not position is None:
+            # copying an existing position: copy rows directly
+            self.squares = [row[:] for row in position.squares]
             self.moveNum = position.moveNum
             self.toMove = position.toMove
             self.enPassantTarget = position.enPassantTarget
             self.game_over = position.game_over
         else:
+            self.squares = [[0 for j in range(BOARD_SIZE)] for i in range(BOARD_SIZE)]
+            self.setUpPieces()
             self.moveNum = 0
             self.toMove = WHITE
             self.enPassantTarget = None
             self.game_over = False
+        # what the most recent makeMove() captured / promoted (see makeMove)
+        self.lastCaptured = 0
+        self.lastPromotion = None
 
     def reset(self):
         self.squares = [[0 for j in range(BOARD_SIZE)] for i in range(BOARD_SIZE)]
@@ -24,6 +80,8 @@ class Board:
         self.toMove = WHITE
         self.enPassantTarget = None
         self.game_over = False
+        self.lastCaptured = 0
+        self.lastPromotion = None
 
     def setUpPieces(self,position=None):
         if position is None:
@@ -43,162 +101,101 @@ class Board:
 
         else:
             # set up position from tuple
-            for i in range(BOARD_SIZE):
-                for j in range(BOARD_SIZE):
-                    self.squares[i][j] = position.squares[i][j]
+            self.squares = [row[:] for row in position.squares]
 
     def allLegalMoves(self,turn=None):
         moves = []
+        squares = self.squares
         for i in range(BOARD_SIZE):
+            row = squares[i]
             for j in range(BOARD_SIZE):
-                if not self.hasPiece(i,j):
+                s = row[j]
+                if s <= 0:
                     continue
-                if not turn is None and not self.color(i,j) == turn:
+                if not turn is None and (s+1) % 2 != turn:
                     continue
-                moves = moves + self.legalMoves(i,j)
+                moves.extend(self.legalMoves(i,j))
         return moves
                 
 
     def legalMoves(self,i,j):
+        # Moves are generated in the same order and notation as before:
+        # pawns "e2e4"/"e4xd5"/"e7e8=Q", pieces "Ng1f3"/"Bf1xc4".
+        if not (0 <= i < BOARD_SIZE and 0 <= j < BOARD_SIZE):
+            return []
+        sq = self.squares
+        s = sq[i][j]
+        if s <= 0:
+            return []
+        c = (s+1) % 2           # WHITE or BLACK, same rule as color()
+        kind = (s+1) // 2
+        src = SQUARE_NAME[i][j]
         moves = []
-        if not self.hasPiece(i,j):
-            return moves
-        s = self.squares[i][j]
-        c = self.color(i,j)
-        if self.isPiece(s,PAWN):
+
+        if kind == _PAWN:
             if c == WHITE:
-                if not self.hasPiece(i+1,j) and i < BOARD_SIZE-1:
-                    moves.append(self.idx2not(i,j)+self.idx2not(i+1,j))
-                if i == 1 and not self.hasPiece(i+1,j) \
-                        and not self.hasPiece(i+2,j):
-                    moves.append(self.idx2not(i,j)+self.idx2not(i+2,j))
-                if self.hasPiece(i+1,j+1) and self.color(i+1,j+1) == BLACK:
-                    moves.append(self.idx2not(i,j)+"x"+self.idx2not(i+1,j+1))
-                if self.inBounds(i+1,j+1):
-                    if self.enPassantTarget == self.idx2not(i+1,j+1):
-                        moves.append(self.idx2not(i,j)+"x"+self.idx2not(i+1,j+1))
-                if self.hasPiece(i+1,j-1) and self.color(i+1,j-1) == BLACK:
-                    moves.append(self.idx2not(i,j)+"x"+self.idx2not(i+1,j-1))
-                if self.inBounds(i+1,j-1):
-                    if self.enPassantTarget == self.idx2not(i+1,j-1):
-                        moves.append(self.idx2not(i,j)+"x"+self.idx2not(i+1,j-1))
-                if len(moves) > 0 and i == BOARD_SIZE-2:
-                    promotions = ["=Q","=R","=B","=N"]
-                    moves = [m+p for m in moves for p in promotions]
-
-            else: # c == BLACK
-                if not self.hasPiece(i-1,j) and i > 0:
-                    moves.append(self.idx2not(i,j)+self.idx2not(i-1,j))
-                if i == BOARD_SIZE-2 and not self.hasPiece(i-1,j) \
-                        and not self.hasPiece(i-2,j):
-                    moves.append(self.idx2not(i,j)+self.idx2not(i-2,j))
-                if self.hasPiece(i-1,j+1) and self.color(i-1,j+1) == WHITE:
-                    moves.append(self.idx2not(i,j)+"x"+self.idx2not(i-1,j+1))
-                if self.inBounds(i-1,j+1):
-                    if self.enPassantTarget == self.idx2not(i-1,j+1):
-                        moves.append(self.idx2not(i,j)+"x"+self.idx2not(i-1,j+1))
-                if self.hasPiece(i-1,j-1) and self.color(i-1,j-1) == WHITE:
-                    moves.append(self.idx2not(i,j)+"x"+self.idx2not(i-1,j-1))
-                if self.inBounds(i-1,j-1):
-                    if self.enPassantTarget == self.idx2not(i-1,j-1):
-                        moves.append(self.idx2not(i,j)+"x"+self.idx2not(i-1,j-1))
-                if len(moves) > 0 and i == 1:
-                    promotions = ["=Q","=R","=B","=N"]
-                    moves = [m+p for m in moves for p in promotions]
-                    
-        elif self.isPiece(s,KNIGHT):
-            iOffset = [2,2,-2,-2,1,-1,1,-1]
-            jOffset = [1,-1,1,-1,2,2,-2,-2]
-            for io,jo in zip(iOffset,jOffset):
-                if not self.inBounds(i+io,j+jo):
+                d, start, promo_rank = 1, 1, BOARD_SIZE-2
+            else:
+                d, start, promo_rank = -1, BOARD_SIZE-2, 1
+            i1 = i + d
+            if not (0 <= i1 < BOARD_SIZE):
+                return moves
+            row1 = sq[i1]
+            if row1[j] <= 0:
+                moves.append(src + SQUARE_NAME[i1][j])
+                if i == start and sq[i1+d][j] <= 0:
+                    moves.append(src + SQUARE_NAME[i1+d][j])
+            ep = self.enPassantTarget
+            for j1 in (j+1, j-1):
+                if not (0 <= j1 < BOARD_SIZE):
                     continue
-                if not self.hasPiece(i+io,j+jo):
-                    moves.append("N"+self.idx2not(i,j)+self.idx2not(i+io,j+jo))
-                elif self.color(i,j) != self.color(i+io,j+jo):
-                    moves.append("N"+self.idx2not(i,j)+"x"+self.idx2not(i+io,j+jo))
+                dst = SQUARE_NAME[i1][j1]
+                t = row1[j1]
+                if t > 0 and (t+1) % 2 != c:
+                    moves.append(src + "x" + dst)
+                if ep == dst:
+                    moves.append(src + "x" + dst)
+            if moves and i == promo_rank:
+                moves = [m+p for m in moves for p in _PROMOTIONS]
+            return moves
 
-        elif self.isPiece(s,BISHOP):
-            iOffset = [1,1,-1,-1]
-            jOffset = [1,-1,1,-1]
-            for io,jo in zip(iOffset,jOffset):
-                step = 1
-                while(step > 0):
-                    if not self.inBounds(i+io*step,j+jo*step):
-                        step = -1
-                        continue
-                    elif not self.hasPiece(i+io*step,j+jo*step):
-                        moves.append("B"+self.idx2not(i,j)+self.idx2not(i+io*step,j+jo*step))
-                        step += 1
-                        continue
-                    elif self.color(i,j) == self.color(i+io*step,j+jo*step):
-                        step = -1
-                        continue
-                    elif self.color(i,j) != self.color(i+io*step,j+jo*step):
-                        moves.append("B"+self.idx2not(i,j)+"x"+self.idx2not(i+io*step,j+jo*step))
-                        step = -1
-                        continue
-
-        elif self.isPiece(s,ROOK):
-            iOffset = [1,-1,0,0]
-            jOffset = [0,0,1,-1]
-            for io,jo in zip(iOffset,jOffset):
-                step = 1
-                while(step > 0):
-                    if not self.inBounds(i+io*step,j+jo*step):
-                        step = -1
-                        continue
-                    elif not self.hasPiece(i+io*step,j+jo*step):
-                        moves.append("R"+self.idx2not(i,j)+self.idx2not(i+io*step,j+jo*step))
-                        step += 1
-                        continue
-                    elif self.color(i,j) == self.color(i+io*step,j+jo*step):
-                        step = -1
-                        continue
-                    elif self.color(i,j) != self.color(i+io*step,j+jo*step):
-                        moves.append("R"+self.idx2not(i,j)+"x"+self.idx2not(i+io*step,j+jo*step))
-                        step = -1
-                        continue
-
-        elif self.isPiece(s,QUEEN):
-            iOffset = [1,-1,0,0,1,1,-1,-1]
-            jOffset = [0,0,1,-1,1,-1,1,-1]
-            for io,jo in zip(iOffset,jOffset):
-                step = 1
-                while(step > 0):
-                    if not self.inBounds(i+io*step,j+jo*step):
-                        step = -1
-                        continue
-                    elif not self.hasPiece(i+io*step,j+jo*step):
-                        moves.append("Q"+self.idx2not(i,j)+self.idx2not(i+io*step,j+jo*step))
-                        step += 1
-                        continue
-                    elif self.color(i,j) == self.color(i+io*step,j+jo*step):
-                        step = -1
-                        continue
-                    elif self.color(i,j) != self.color(i+io*step,j+jo*step):
-                        moves.append("Q"+self.idx2not(i,j)+"x"+self.idx2not(i+io*step,j+jo*step))
-                        step = -1
-                        continue
-
-        elif self.isPiece(s,KING):
-            iOffset = [1,-1,0,0,1,1,-1,-1]
-            jOffset = [0,0,1,-1,1,-1,1,-1]
-            for io,jo in zip(iOffset,jOffset):
-                if not self.inBounds(i+io,j+jo):
+        prefix = _PIECE_LETTER[kind] + src
+        if kind == _KNIGHT or kind == _KING:
+            steps = _KNIGHT_STEPS if kind == _KNIGHT else _QUEEN_STEPS
+            for io, jo in steps:
+                i1 = i + io
+                j1 = j + jo
+                if not (0 <= i1 < BOARD_SIZE and 0 <= j1 < BOARD_SIZE):
                     continue
-                elif not self.hasPiece(i+io,j+jo):
-                    moves.append("K"+self.idx2not(i,j)+self.idx2not(i+io,j+jo))
-                    continue
-                elif self.color(i,j) == self.color(i+io,j+jo):
-                    continue
-                elif self.color(i,j) != self.color(i+io,j+jo):
-                    moves.append("K"+self.idx2not(i,j)+"x"+self.idx2not(i+io,j+jo))
-                    continue
-
+                t = sq[i1][j1]
+                if t <= 0:
+                    moves.append(prefix + SQUARE_NAME[i1][j1])
+                elif (t+1) % 2 != c:
+                    moves.append(prefix + "x" + SQUARE_NAME[i1][j1])
+        else:
+            for io, jo in _SLIDER_STEPS[kind]:
+                i1 = i + io
+                j1 = j + jo
+                while 0 <= i1 < BOARD_SIZE and 0 <= j1 < BOARD_SIZE:
+                    t = sq[i1][j1]
+                    if t <= 0:
+                        moves.append(prefix + SQUARE_NAME[i1][j1])
+                    else:
+                        if (t+1) % 2 != c:
+                            moves.append(prefix + "x" + SQUARE_NAME[i1][j1])
+                        break
+                    i1 += io
+                    j1 += jo
 
         return moves
 
     def makeMove(self,notation):
+        # After a successful move, self.lastCaptured holds the square value
+        # of the piece that was removed (0 if none) and self.lastPromotion
+        # holds (old value, new value) for a promotion (None otherwise).
+        # These let callers score a move without rescanning the board.
+        self.lastCaptured = 0
+        self.lastPromotion = None
         ij12 = [0,0,0,0]
         c = 0
         isPawn = True
@@ -233,20 +230,24 @@ class Board:
         if self.color(ij12[1],ij12[0]) != self.toMove:
             return False
 
+        captured = self.squares[ij12[3]][ij12[2]]
         # only a pawn moving onto the en passant square captures en passant
-        if isPawn and self.idx2not(ij12[3],ij12[2]) == self.enPassantTarget:
+        if isPawn and SQUARE_NAME[ij12[3]][ij12[2]] == self.enPassantTarget:
             if self.toMove == WHITE:
-                self.squares[ij12[3]-1][ij12[2]] = 0
+                ep_i = ij12[3]-1
             else:
-                self.squares[ij12[3]+1][ij12[2]] = 0
+                ep_i = ij12[3]+1
+            captured = self.squares[ep_i][ij12[2]]
+            self.squares[ep_i][ij12[2]] = 0
+        self.lastCaptured = captured if captured > 0 else 0
 
         self.enPassantTarget = None
 
         if isPawn and abs(ij12[3]-ij12[1]) > 1:
             if self.toMove == WHITE:
-                self.enPassantTarget = self.idx2not(ij12[3]-1,ij12[2])
+                self.enPassantTarget = SQUARE_NAME[ij12[3]-1][ij12[2]]
             else:
-                self.enPassantTarget = self.idx2not(ij12[3]+1,ij12[2])
+                self.enPassantTarget = SQUARE_NAME[ij12[3]+1][ij12[2]]
 
         value = self.squares[ij12[1]][ij12[0]]
         if isPromotion:
@@ -261,6 +262,8 @@ class Board:
                 value = c + BISHOP
             elif promoteTo == "N":
                 value = c + KNIGHT
+            if value != self.squares[ij12[1]][ij12[0]]:
+                self.lastPromotion = (self.squares[ij12[1]][ij12[0]], value)
 
         self.squares[ij12[3]][ij12[2]] = value
         self.squares[ij12[1]][ij12[0]] = 0
@@ -273,6 +276,29 @@ class Board:
         self.moveNum += 1
 
         return True
+
+    def moveEffects(self,notation):
+        """
+        What makeMove(notation) would do, without changing the board:
+        (from rank, from file, to rank, to file, value of the moving piece,
+        value placed on the destination (differs for a promotion), value of
+        the captured piece or 0, (rank, file) of the captured piece or None).
+        Assumes a legal move for the side to move, as from allLegalMoves.
+        """
+        fi,fj,ti,tj,isPawn,promote = parse_move(notation)
+        squares = self.squares
+        value = squares[fi][fj]
+        cap_i = ti
+        if isPawn and SQUARE_NAME[ti][tj] == self.enPassantTarget:
+            # en passant: the captured pawn is behind the destination
+            cap_i = ti-1 if self.toMove == WHITE else ti+1
+        captured = squares[cap_i][tj]
+        new_value = value
+        if promote is not None:
+            new_value = (value+1)%2 + promote
+        if captured > 0:
+            return fi,fj,ti,tj,value,new_value,captured,(cap_i,tj)
+        return fi,fj,ti,tj,value,new_value,0,None
 
     def hasPiece(self,i,j):
         if i < 0 or i >= BOARD_SIZE:
@@ -317,18 +343,21 @@ class Board:
         rnk = int(a1[1])-1
         return (rnk,fil)
 
-    def flatten(self):
-        state = np.zeros(BOARD_SIZE*BOARD_SIZE*NUM_PIECES)
-        cnt = 0
-        for i in range(BOARD_SIZE):
-            for j in range(BOARD_SIZE):
-                sval = self.squares[i][j]
-                idx = sval-1 # index 0 to NUM_PIECES-1
-                this_square = np.zeros(NUM_PIECES)
-                if idx >= 0:
-                    this_square[idx] = 1.0
-                state[cnt:cnt+NUM_PIECES] = this_square
-                cnt += NUM_PIECES
+    def flatten(self,out=None):
+        """
+        One-hot encoding of the board: NUM_PIECES entries per square, in
+        rank-major order. If `out` is given (a float array with at least
+        BOARD_SIZE*BOARD_SIZE*NUM_PIECES entries) it is filled in place.
+        """
+        n = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
+        if out is None:
+            state = np.zeros(n, dtype=np.float32)
+        else:
+            state = out[:n]
+            state[:] = 0.0
+        sq = np.asarray(self.squares).ravel()
+        occupied = np.flatnonzero(sq > 0)
+        state[occupied*NUM_PIECES + sq[occupied] - 1] = 1.0
         return state
 
     def __str__(self):

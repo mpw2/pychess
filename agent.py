@@ -18,6 +18,27 @@ from schedule import LinearExploration, LinearSchedule
 # values = [empty square, pawn, knight, bishop, rook, queen, king]
 PIECE_VALUE = [0,1,3,3,5,9,100]
 
+INPUT_SIZE = BOARD_SIZE * BOARD_SIZE * NUM_PIECES + 1
+
+def signed_value(square):
+    """Material value of a square's piece: positive for white, negative for black."""
+    if square <= 0:
+        return 0.0
+    val = PIECE_VALUE[(square+1)//2]
+    return val if (square+1) % 2 == WHITE else -val
+
+def material_change(B_after):
+    """
+    Change in material balance (white minus black) caused by the move just
+    played on B_after, using what makeMove recorded. Equivalent to summing
+    the material on the board before and after the move, without the scan.
+    """
+    out = -signed_value(B_after.lastCaptured)
+    if B_after.lastPromotion is not None:
+        old, new = B_after.lastPromotion
+        out += signed_value(new) - signed_value(old)
+    return out
+
 class Agent:
     def __init__(self,env,config):
         
@@ -27,7 +48,7 @@ class Agent:
         n_layers = self.config.n_layers
         layers_size = self.config.layers_size
 
-        input_size = BOARD_SIZE * BOARD_SIZE * NUM_PIECES + 1
+        input_size = INPUT_SIZE
 
         network = nn.Sequential()
         prev_size = input_size
@@ -72,26 +93,83 @@ class Agent:
             self.q_network.load_state_dict(torch.load(load_path, map_location="cpu"))
             print("Load successful!")
 
+        # start the target network as an exact copy of the q network
+        self.update_target()
 
-    def evaluate_moves(self,B,moves,network):
-        evals = torch.zeros(len(moves))
-        for i in range(np.size(moves)):
-            B_next = board.Board(B)
-            B_next.makeMove(moves[i])
-            turn = (B.toMove+1)%2
-            evals[i] = self.evaluate(B_next,turn,network)
-        material_gains = self.calculate_rewards(moves,B)
-        evals += np2torch(material_gains)
-        return evals
+
+    def get_network(self,network):
+        if network == "q_network":
+            return self.q_network
+        elif network == "target_network":
+            return self.target_network
+        raise ValueError(f"unknown network {network}")
+
+    def build_move_inputs(self,B,moves,states,rewards):
+        """
+        Writes the network input for the position after each move from B
+        into the rows of `states`, and the material gain of the move into
+        `rewards`.
+
+        Every row starts as a copy of B's encoding. Board.moveEffects says
+        what each move changes without copying the board or playing the
+        move, so only those entries are switched off and on, in one batched
+        assignment per call.
+        """
+        n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
+        states[:,:n_sq] = B.flatten()
+        states[:,n_sq:] = (B.toMove+1)%2
+        off_rows, off_cols, on_rows, on_cols = [], [], [], []
+        for k,move in enumerate(moves):
+            fi,fj,ti,tj,value,new_value,captured,cap_sq = B.moveEffects(move)
+            off_rows.append(k)
+            off_cols.append((fi*BOARD_SIZE+fj)*NUM_PIECES + value-1)
+            reward = 0.0
+            if captured:
+                ci,cj = cap_sq
+                off_rows.append(k)
+                off_cols.append((ci*BOARD_SIZE+cj)*NUM_PIECES + captured-1)
+                reward -= signed_value(captured)
+            on_rows.append(k)
+            on_cols.append((ti*BOARD_SIZE+tj)*NUM_PIECES + new_value-1)
+            if new_value != value:
+                reward += signed_value(new_value) - signed_value(value)
+            rewards[k] = reward
+        states[off_rows,off_cols] = 0.0
+        states[on_rows,on_cols] = 1.0
+
+    def move_inputs(self,B,moves):
+        """
+        Network inputs and material gains for every move from B.
+        Returns (states, rewards) with shapes (n, INPUT_SIZE) and (n,).
+        """
+        n = len(moves)
+        states = np.empty((n,INPUT_SIZE),dtype=np.float32)
+        rewards = np.empty(n,dtype=np.float32)
+        self.build_move_inputs(B,moves,states,rewards)
+        return states, rewards
+
+    def score_inputs(self,states,rewards,network):
+        """Network value + material gain for each row of a move_inputs result."""
+        if len(rewards) == 0:
+            return torch.zeros(0)
+        states = np.asarray(states,dtype=np.float32)
+        vals = self.get_network(network)(np2torch(states)).squeeze(-1)
+        return vals + np2torch(rewards)
+
+    def evaluate_moves(self,B,moves,network,inputs=None):
+        """
+        Scores every move in one batched forward pass. `inputs` can be a
+        move_inputs(B,moves) result that was already built.
+        """
+        if inputs is None:
+            inputs = self.move_inputs(B,moves)
+        return self.score_inputs(*inputs,network)
 
     def evaluate(self,B,turn,network):
-        state = B.flatten()
-        state = np.append(state,turn)
-        if network == "q_network":
-            val = self.q_network(np2torch(state))
-        elif network == "target_network":
-            val = self.target_network(np2torch(state))
-        return val
+        state = np.empty(INPUT_SIZE,dtype=np.float32)
+        B.flatten(out=state)
+        state[-1] = turn
+        return self.get_network(network)(np2torch(state))
 
     def calculate_rewards(self,moves,B=None):
         if B is None:
@@ -105,48 +183,75 @@ class Agent:
         """
         computes the material advantage before and after making the move
         """
-        out = 0
         if B is None:
             B = self.env
         B_next = board.Board(B)
         B_next.makeMove(move)
-        for i in range(BOARD_SIZE):
-            for j in range(BOARD_SIZE):
-                factor = 1.0
-                if B_next.color(i,j) == BLACK:
-                    factor = -1.0
-                val = PIECE_VALUE[(B_next.squares[i][j]+1)//2]
-                out += val * factor
-                factor = 1.0
-                if B.color(i,j) == BLACK:
-                    factor = -1.0
-                val = PIECE_VALUE[(B.squares[i][j]+1)//2]
-                out -= val * factor
-        return out
+        return material_change(B_next)
 
-    def choose_move(self,moves):
-        # factor = 1.0
-        # if self.env.toMove == BLACK:
-        #     factor = -1.0
+    def choose_move(self,moves,inputs=None):
+        if getattr(self.config,"two_ply_search",False):
+            return self.choose_move_two_ply(moves)
 
-        # rewards = self.calculate_rewards(moves)
-        # rewards *= factor
-        # vals = np.zeros(len(moves))
-        # for i,m in enumerate(moves):
-        #     B_next = board.Board(self.env)
-        #     B_next.makeMove(m)
-        #     next_moves = B_next.allLegalMoves(B_next.toMove)
-        #     next_vals = self.evaluate_moves(B_next,next_moves,"q_network")
-        #     next_vals *= factor
-        #     vals[i] = rewards[i] + np.min(next_vals)
-
-        vals = self.evaluate_moves(self.env,moves,"q_network")
+        with torch.no_grad():
+            vals = self.evaluate_moves(self.env,moves,"q_network",inputs)
         if self.env.toMove == BLACK:
             vals = -1.0*vals # Black wants to minimize
-        best_move = moves[torch.argmax(vals)]
+        best_move = moves[int(torch.argmax(vals))]
         return best_move
 
-    def get_q_values(self, state, color, network):
+    def choose_move_two_ply(self,moves):
+        """
+        Two-move search: scores each move by its material gain plus the
+        value after the opponent's best reply, all from the mover's point
+        of view, and plays the best one. This is the same quantity the
+        training targets use: reward + gamma * min over replies.
+
+        Every reply to every candidate move is encoded into one array and
+        scored in a single forward pass.
+        """
+        factor = 1.0
+        if self.env.toMove == BLACK:
+            factor = -1.0
+        gamma = self.config.gamma
+
+        vals = np.zeros(len(moves))
+        searched = []   # (candidate index, position after it, its replies)
+        for i,m in enumerate(moves):
+            B_next = board.Board(self.env)
+            B_next.makeMove(m)
+            vals[i] = factor * material_change(B_next)
+            if B_next.game_over:
+                # capturing the king ends the game: no reply to count
+                continue
+            next_moves = B_next.allLegalMoves(B_next.toMove)
+            if len(next_moves) == 0:
+                # no legal replies: the reply value is 0, as in training
+                continue
+            searched.append((i,B_next,next_moves))
+
+        if searched:
+            counts = [len(next_moves) for _,_,next_moves in searched]
+            total = sum(counts)
+            states = np.empty((total,INPUT_SIZE),dtype=np.float32)
+            rewards = np.empty(total,dtype=np.float32)
+            offset = 0
+            for (_,B_next,next_moves),n in zip(searched,counts):
+                self.build_move_inputs(B_next,next_moves,
+                        states[offset:offset+n],rewards[offset:offset+n])
+                offset += n
+            with torch.no_grad():
+                reply_vals = factor * self.score_inputs(states,rewards,"q_network")
+            # opponent's best reply = the minimum over each candidate's block
+            starts = np.cumsum([0] + counts[:-1])
+            best_replies = np.minimum.reduceat(reply_vals.cpu().numpy(),starts)
+            idx = [i for i,_,_ in searched]
+            vals[idx] += gamma * best_replies
+
+        # vals are already from the mover's point of view, so no flip for black
+        return moves[int(np.argmax(vals))]
+
+    def get_q_values(self, state, color, network, move_inputs=None):
         """
         Args:
             state: (list)
@@ -156,37 +261,80 @@ class Agent:
             network: (str)
                 name of the network we want to use for the forward pass,
                 either "q_network" or "target_network"
+            move_inputs: (list, optional)
+                move_inputs() result for each board, if already built
         
         Returns:
             out: (list)
                 list of torch tensors with len(out) = batch_size
         """
 
+        # Evaluate the moves of every board in the batch in a single
+        # forward pass.
+        if move_inputs is None:
+            move_inputs = [self.move_inputs(s,s.allLegalMoves(s.toMove)) for s in state]
+        counts = [len(r) for _,r in move_inputs]
+        total = sum(counts)
+
+        if total > 0:
+            states = np.concatenate([x for x,_ in move_inputs])
+            rewards = np.concatenate([r for _,r in move_inputs])
+            chunks = torch.split(self.score_inputs(states,rewards,network),counts)
+        else:
+            chunks = [torch.zeros(0) for _ in counts]
+
         out = []
-        
-        for s,c in zip(state,color):
-            moves = s.allLegalMoves(s.toMove)
-            move_evals = self.evaluate_moves(s,moves,network)
-            if move_evals.numel() == 0:
-                move_evals = torch.zeros(1) # would terminate prior so give zero value
-            q_vals = move_evals
+        for q_vals,c in zip(chunks,color):
+            if q_vals.numel() == 0:
+                q_vals = torch.zeros(1) # would terminate prior so give zero value
             if c == BLACK:
-                q_vals *= -1.0
+                q_vals = -q_vals
             out.append(q_vals)
 
         return out
+
+    def get_played_q_values(self, next_state, color, rewards):
+        """
+        Q value of the move that was actually played in each transition.
+
+        Q(s,a) is the network's value of the position after the move plus
+        the move's material gain, signed for the side that moved. The
+        position after the move is next_state, and the stored reward is
+        already signed for the mover, so each Q value needs only one
+        network row: sign(color) * V(next_state) + reward.
+
+        Args:
+            next_state: (list) boards after the move, len = batch_size
+            color: (list) side that made the move in each transition
+            rewards: (tensor) stored rewards, shape (batch_size,)
+
+        Returns:
+            out: (tensor) shape (batch_size,)
+        """
+        n = len(next_state)
+        states = np.empty((n,INPUT_SIZE),dtype=np.float32)
+        for k,(sp,c) in enumerate(zip(next_state,color)):
+            sp.flatten(out=states[k])
+            states[k,-1] = (c+1)%2   # side to move after the move
+        vals = self.q_network(np2torch(states)).squeeze(-1)
+        sign = torch.tensor([-1.0 if c == BLACK else 1.0 for c in color])
+        return sign*vals + rewards
 
     def update_target(self):
         self.target_network.load_state_dict(self.q_network.state_dict())
 
     def calc_loss(
             self,
-            q_values,
+            q_samples,
             target_q_values,
-            actions,
             rewards,
             done_mask
             ):
+        """
+        q_samples: (tensor) Q value of the played move, shape (batch_size,)
+        target_q_values: (list) target-network Q values of every move from
+            the next position, one tensor per transition
+        """
 
         gamma = self.config.gamma
 
@@ -199,8 +347,6 @@ class Agent:
         q_targets = gamma * torch.tensor([torch.min(qt) for qt in target_q_values])
         q_targets = rewards + torch.bitwise_not(done_mask).to(torch.float32) * q_targets
 
-        q_samples = [torch.index_select(qv,0,at) for qv,at in zip(q_values,actions)]
-        q_samples = torch.cat(q_samples)
         result = F.mse_loss(q_samples,q_targets)
         return result
     
@@ -225,16 +371,21 @@ class Agent:
     #     self.add_optimizer()
 
     def update_step(self, t, replay_buffer, lr):
-        s_batch, sp_batch, a_batch, r_batch, done_mask_batch = replay_buffer.sample(self.config.batch_size)
+        s_batch, sp_batch, a_batch, r_batch, done_mask_batch, sp_inputs = \
+                replay_buffer.sample(self.config.batch_size)
+        if any(x is None for x in sp_inputs):
+            sp_inputs = None   # rebuild them from the boards
         
         done_mask_batch = done_mask_batch.bool()
         self.optimizer.zero_grad()
         color = [s.toMove for s in s_batch]
-        q_values = self.get_q_values(s_batch, color, "q_network")
+        # only the move that was played is needed from the q network
+        q_samples = self.get_played_q_values(sp_batch, color, r_batch)
         with torch.no_grad():
-            target_q_values = self.get_q_values(sp_batch, color, "target_network")
-        loss = self.calc_loss(q_values, target_q_values,
-                a_batch, r_batch, done_mask_batch)
+            target_q_values = self.get_q_values(sp_batch, color, "target_network",
+                                                sp_inputs)
+        loss = self.calc_loss(q_samples, target_q_values,
+                r_batch, done_mask_batch)
         loss.backward()
         
         if self.config.grad_clip:
@@ -274,6 +425,8 @@ class Agent:
             self.env.makeMove(random.choice(legal_moves))
 
             m = 2
+            next_moves = None   # moves and move inputs of the current position,
+            next_inputs = None  # carried over from the previous step
 
             print(f"episode = {episode}, t = {t}")
             
@@ -285,8 +438,12 @@ class Agent:
                     break
 
                 # choose action according to current Q and exploration
-                legal_moves = self.env.allLegalMoves(self.env.toMove)
-                best_move = self.choose_move(legal_moves)
+                if next_moves is None:
+                    legal_moves = self.env.allLegalMoves(self.env.toMove)
+                    inputs = self.move_inputs(self.env,legal_moves)
+                else:
+                    legal_moves, inputs = next_moves, next_inputs
+                best_move = self.choose_move(legal_moves,inputs)
                 move = self.exp_schedule.get_action(best_move)
 
                 # perform action in env
@@ -299,6 +456,13 @@ class Agent:
                 new_state = board.Board(self.env)
                 action = legal_moves.index(move)
 
+                # Inputs for every reply from the new position. choose_move
+                # uses them on the next step, and the replay buffer keeps
+                # them for the training target (stored as uint8 since every
+                # entry is 0 or 1, a quarter of the memory of float32).
+                next_moves = self.env.allLegalMoves(self.env.toMove)
+                next_inputs = self.move_inputs(self.env,next_moves)
+
                 # store the transition
                 self.memory.add(
                     state,
@@ -306,6 +470,7 @@ class Agent:
                     torch.Tensor([action]).long(),
                     torch.Tensor([reward]).float(),
                     torch.Tensor([done]).float(),
+                    (next_inputs[0].astype(np.uint8),next_inputs[1]),
                 )
 
                 # # if there was a reward

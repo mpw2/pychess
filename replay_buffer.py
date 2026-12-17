@@ -2,7 +2,11 @@ from collections import namedtuple
 import random
 import torch
 
-transition = namedtuple("transition","state, next_state, action, reward, is_terminal")
+# next_move_inputs (optional): (states, rewards) network inputs for every
+# move from next_state, as built by Agent.move_inputs, so training updates
+# don't have to replay those moves again.
+transition = namedtuple("transition","state, next_state, action, reward, is_terminal, next_move_inputs",
+                        defaults=(None,))
 
 class ReplayBuffer:
     # From MinAtar
@@ -29,5 +33,6 @@ class ReplayBuffer:
         actions = torch.cat(batch_samples.action)
         rewards = torch.cat(batch_samples.reward).flatten()
         dones = torch.cat(batch_samples.is_terminal).flatten()
+        next_move_inputs = [*batch_samples.next_move_inputs]
 
-        return states, next_states, actions, rewards, dones
+        return states, next_states, actions, rewards, dones, next_move_inputs

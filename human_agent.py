@@ -4,7 +4,7 @@ class HumanAgent:
 
         self.env = env
        
-    def choose_move(self):
+    def choose_move(self,moves):
 
         print(self.env)
         move = input("Enter a move: ")

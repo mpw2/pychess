@@ -7,8 +7,8 @@ import numpy as np
 
 def main():
     
-    result_file = "results/SimpleAgent_v3-3/rewards.pkl"
-    loss_file = "results/SimpleAgent_v3-3/losses.pkl"
+    result_file = "results/SimpleAgent_v3-9/rewards.pkl"
+    loss_file = "results/SimpleAgent_v3-9/losses.pkl"
 
     with open(result_file, "rb") as f:
         rewards = pickle.load(f)
