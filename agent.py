@@ -218,17 +218,48 @@ class Agent:
 
         return out
 
+    def get_played_q_values(self, next_state, color, rewards):
+        """
+        Q value of the move that was actually played in each transition.
+
+        Q(s,a) is the network's value of the position after the move plus
+        the move's material gain, signed for the side that moved. The
+        position after the move is next_state, and the stored reward is
+        already signed for the mover, so each Q value needs only one
+        network row: sign(color) * V(next_state) + reward.
+
+        Args:
+            next_state: (list) boards after the move, len = batch_size
+            color: (list) side that made the move in each transition
+            rewards: (tensor) stored rewards, shape (batch_size,)
+
+        Returns:
+            out: (tensor) shape (batch_size,)
+        """
+        n = len(next_state)
+        states = np.empty((n,INPUT_SIZE),dtype=np.float32)
+        for k,(sp,c) in enumerate(zip(next_state,color)):
+            sp.flatten(out=states[k])
+            states[k,-1] = (c+1)%2   # side to move after the move
+        vals = self.q_network(np2torch(states)).squeeze(-1)
+        sign = torch.tensor([-1.0 if c == BLACK else 1.0 for c in color])
+        return sign*vals + rewards
+
     def update_target(self):
         self.target_network.load_state_dict(self.q_network.state_dict())
 
     def calc_loss(
             self,
-            q_values,
+            q_samples,
             target_q_values,
-            actions,
             rewards,
             done_mask
             ):
+        """
+        q_samples: (tensor) Q value of the played move, shape (batch_size,)
+        target_q_values: (list) target-network Q values of every move from
+            the next position, one tensor per transition
+        """
 
         gamma = self.config.gamma
 
@@ -241,8 +272,6 @@ class Agent:
         q_targets = gamma * torch.tensor([torch.min(qt) for qt in target_q_values])
         q_targets = rewards + torch.bitwise_not(done_mask).to(torch.float32) * q_targets
 
-        q_samples = [torch.index_select(qv,0,at) for qv,at in zip(q_values,actions)]
-        q_samples = torch.cat(q_samples)
         result = F.mse_loss(q_samples,q_targets)
         return result
     
@@ -272,11 +301,12 @@ class Agent:
         done_mask_batch = done_mask_batch.bool()
         self.optimizer.zero_grad()
         color = [s.toMove for s in s_batch]
-        q_values = self.get_q_values(s_batch, color, "q_network")
+        # only the move that was played is needed from the q network
+        q_samples = self.get_played_q_values(sp_batch, color, r_batch)
         with torch.no_grad():
             target_q_values = self.get_q_values(sp_batch, color, "target_network")
-        loss = self.calc_loss(q_values, target_q_values,
-                a_batch, r_batch, done_mask_batch)
+        loss = self.calc_loss(q_samples, target_q_values,
+                r_batch, done_mask_batch)
         loss.backward()
         
         if self.config.grad_clip:
