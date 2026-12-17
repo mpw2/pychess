@@ -182,20 +182,8 @@ class Agent:
         return material_change(B_next)
 
     def choose_move(self,moves,inputs=None):
-        # factor = 1.0
-        # if self.env.toMove == BLACK:
-        #     factor = -1.0
-
-        # rewards = self.calculate_rewards(moves)
-        # rewards *= factor
-        # vals = np.zeros(len(moves))
-        # for i,m in enumerate(moves):
-        #     B_next = board.Board(self.env)
-        #     B_next.makeMove(m)
-        #     next_moves = B_next.allLegalMoves(B_next.toMove)
-        #     next_vals = self.evaluate_moves(B_next,next_moves,"q_network")
-        #     next_vals *= factor
-        #     vals[i] = rewards[i] + np.min(next_vals)
+        if getattr(self.config,"two_ply_search",False):
+            return self.choose_move_two_ply(moves)
 
         with torch.no_grad():
             vals = self.evaluate_moves(self.env,moves,"q_network",inputs)
@@ -203,6 +191,39 @@ class Agent:
             vals = -1.0*vals # Black wants to minimize
         best_move = moves[int(torch.argmax(vals))]
         return best_move
+
+    def choose_move_two_ply(self,moves):
+        """
+        Two-move search: scores each move by its material gain plus the
+        value after the opponent's best reply, all from the mover's point
+        of view, and plays the best one. This is the same quantity the
+        training targets use: reward + gamma * min over replies.
+        """
+        factor = 1.0
+        if self.env.toMove == BLACK:
+            factor = -1.0
+        gamma = self.config.gamma
+
+        vals = np.zeros(len(moves))
+        with torch.no_grad():
+            for i,m in enumerate(moves):
+                B_next = board.Board(self.env)
+                B_next.makeMove(m)
+                reward = factor * material_change(B_next)
+                if B_next.game_over:
+                    # capturing the king ends the game: no reply to count
+                    vals[i] = reward
+                    continue
+                next_moves = B_next.allLegalMoves(B_next.toMove)
+                if len(next_moves) == 0:
+                    # no legal replies: the reply value is 0, as in training
+                    vals[i] = reward
+                    continue
+                next_vals = factor * self.evaluate_moves(B_next,next_moves,"q_network")
+                vals[i] = reward + gamma * float(torch.min(next_vals))
+
+        # vals are already from the mover's point of view, so no flip for black
+        return moves[int(np.argmax(vals))]
 
     def get_q_values(self, state, color, network, move_inputs=None):
         """

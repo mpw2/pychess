@@ -45,6 +45,9 @@ class config_simpleagent_v2:
         self.eps_begin = 0.05
         self.eps_end = 0.01
         self.eps_nsteps = 10000
+
+        # choose moves by looking at the opponent's best reply (slower)
+        self.two_ply_search = True
         
         # parameters for the value function model
         self.n_layers = 2
@@ -95,6 +98,9 @@ class config_simpleagent:
         self.eps_begin = 0.05
         self.eps_end = 0.01
         self.eps_nsteps = 10000
+
+        # choose moves by looking at the opponent's best reply (slower)
+        self.two_ply_search = True
         
         # parameters for the value function model
         self.n_layers = 1
