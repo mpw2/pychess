@@ -13,7 +13,7 @@ from random_agent import RandomAgent
 import config
 
 N_GAMES = 100     # games per series (engine as white, then engine as black)
-MAX_MOVES = 100   # a game still going after this many moves counts as drawn
+MAX_MOVES = 200   # a game still going after this many moves counts as drawn
 
 # Number of worker processes playing games in parallel. Set the
 # EVAL_WORKERS environment variable to override (1 = no extra processes).
@@ -28,7 +28,7 @@ def make_players(B):
     starter = RandomAgent(B)
 
     #random_player = RandomAgent(B)
-    random_player = Agent(B,config.config_simpleagent(train_iter=1))
+    random_player = Agent(B,config.config_simpleagent(train_iter=11))
     #random_player = Agent(B,config.config_simpleagent_v2(train_iter=5))
 
     engine = Agent(B,config.config_simpleagent())

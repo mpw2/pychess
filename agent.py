@@ -93,6 +93,9 @@ class Agent:
             self.q_network.load_state_dict(torch.load(load_path, map_location="cpu"))
             print("Load successful!")
 
+        # start the target network as an exact copy of the q network
+        self.update_target()
+
 
     def get_network(self,network):
         if network == "q_network":

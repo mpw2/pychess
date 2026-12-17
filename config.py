@@ -32,8 +32,8 @@ class config_simpleagent_v2:
         self.buffer_size = 1000 # number of moves in the replay buffer
         self.target_update_freq = 1000
         self.max_ep_len = 200 # maximum episode length
-        self.learning_rate = 0.1
-        self.gamma = 1.0 # the discount factor
+        self.learning_rate = 0.001
+        self.gamma = 0.99 # the discount factor
         self.learning_freq = 10
         self.learning_start = 200
 
@@ -46,16 +46,16 @@ class config_simpleagent_v2:
         self.eps_end = 0.01
         self.eps_nsteps = 10000
         
-        # paramters for the value function model
+        # parameters for the value function model
         self.n_layers = 2
         self.layers_size = [64*NUM_PIECES, 64]
 
-        # hyperparamters
+        # hyperparameters
 
 class config_simpleagent:
     def __init__(self,train_iter=None):
         self.env_name = "SimpleAgent_v3"
-        self.training_iteration = 5
+        self.training_iteration = 12
         self.record = False
         self.output_path = "results/{}-{}/".format(
             self.env_name, self.training_iteration
@@ -68,7 +68,7 @@ class config_simpleagent:
         self.record_freq = 5
         self.summary_freq = 1
 
-        self.load_path = "results/SimpleAgent_v3-4/model.weights"
+        self.load_path = "results/SimpleAgent_v3-11/model.weights"
         if not train_iter is None:
             self.load_path = "results/SimpleAgent_v3-{}/model.weights".format(
                 train_iter
@@ -82,8 +82,8 @@ class config_simpleagent:
         self.buffer_size = 1000 # number of moves in the replay buffer
         self.target_update_freq = 1000
         self.max_ep_len = 200 # maximum episode length
-        self.learning_rate = 0.1
-        self.gamma = 1.0 # the discount factor
+        self.learning_rate = 0.001
+        self.gamma = 0.99 # the discount factor
         self.learning_freq = 10
         self.learning_start = 200
 
@@ -92,15 +92,15 @@ class config_simpleagent:
         self.grad_clip = True
         self.clip_val = 100
 
-        self.eps_begin = 0.02
+        self.eps_begin = 0.05
         self.eps_end = 0.01
         self.eps_nsteps = 10000
         
-        # paramters for the value function model
+        # parameters for the value function model
         self.n_layers = 1
         self.layers_size = [64]
 
-        # hyperparamters
+        # hyperparameters
 
 def get_config(env_name):
     if env_name == "simpleagent":
