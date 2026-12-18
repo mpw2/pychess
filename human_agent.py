@@ -7,5 +7,6 @@ class HumanAgent:
     def choose_move(self,moves):
 
         print(self.env)
-        move = input("Enter a move: ")
-        return move
+        text = input("Enter a move: ")
+        # written moves like "e2e4" or "Ng1f3"; None if it can't be read
+        return self.env.parseMove(text.strip())

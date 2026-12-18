@@ -29,7 +29,7 @@ def make_players(B):
     starter = RandomAgent(B)
 
     random_player = RandomAgent(B)
-    #random_player = Agent(B,config.config_simpleagent(train_iter=11))
+    #random_player = Agent(B,config.config_simpleagent(train_iter=13))
     #random_player = Agent(B,config.config_simpleagent_v2(train_iter=5))
     #random_player = GreedyAgent(B)
 
@@ -129,8 +129,13 @@ def main():
 
     rng = random.Random(SEED)
 
+    # Build the players here first, so a problem such as a missing weights
+    # file stops the script with its error. Inside the pool, a worker that
+    # fails to start is silently replaced, over and over, and the script
+    # just hangs.
+    init_worker(quiet=False)
+
     if N_WORKERS <= 1:
-        init_worker(quiet=False)
         run_series(map, True, rng)
         run_series(map, False, rng)
         return

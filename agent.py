@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 from collections import deque
+import itertools
 import os
 from pathlib import Path
 import pickle
@@ -26,6 +27,9 @@ def signed_value(square):
         return 0.0
     val = PIECE_VALUE[(square+1)//2]
     return val if (square+1) % 2 == WHITE else -val
+
+# signed_value of every square value, for looking up many at once
+SIGNED_VALUE = np.array([signed_value(v) for v in range(NUM_PIECES+1)],dtype=np.float32)
 
 def material_change(B_after):
     """
@@ -113,29 +117,135 @@ class Agent:
         Every row starts as a copy of B's encoding. Board.moveEffects says
         what each move changes without copying the board or playing the
         move, so only those entries are switched off and on, in one batched
-        assignment per call.
+        assignment per call. For one position this per-move loop is
+        faster than build_inputs_for_positions, whose NumPy calls have a
+        fixed cost that only pays off over many moves.
         """
         n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
         states[:,:n_sq] = B.flatten()
         states[:,n_sq:] = (B.toMove+1)%2
         off_rows, off_cols, on_rows, on_cols = [], [], [], []
         for k,move in enumerate(moves):
-            fi,fj,ti,tj,value,new_value,captured,cap_sq = B.moveEffects(move)
+            frm,to,value,new_value,captured,cap_sq = B.moveEffects(move)
             off_rows.append(k)
-            off_cols.append((fi*BOARD_SIZE+fj)*NUM_PIECES + value-1)
+            off_cols.append(frm*NUM_PIECES + value-1)
             reward = 0.0
             if captured:
-                ci,cj = cap_sq
                 off_rows.append(k)
-                off_cols.append((ci*BOARD_SIZE+cj)*NUM_PIECES + captured-1)
+                off_cols.append(cap_sq*NUM_PIECES + captured-1)
                 reward -= signed_value(captured)
             on_rows.append(k)
-            on_cols.append((ti*BOARD_SIZE+tj)*NUM_PIECES + new_value-1)
+            on_cols.append(to*NUM_PIECES + new_value-1)
             if new_value != value:
                 reward += signed_value(new_value) - signed_value(value)
             rewards[k] = reward
         states[off_rows,off_cols] = 0.0
         states[on_rows,on_cols] = 1.0
+
+    def reply_changes(self,boards,moves_lists):
+        """
+        What every move of several positions changes in the network input,
+        worked out with array operations over all the moves together.
+
+        Returns (counts, owner, base, off_a, off_b, on, rewards):
+            counts: number of moves of each position
+            owner:  index of the position each move belongs to
+            base:   (k, INPUT_SIZE) encoding of each position, with the turn
+                    bit already set for the side that moves next
+            off_a:  input entry switched off by each move (the moving piece)
+            off_b:  second entry switched off (a captured piece, en passant
+                    included), or -1 if nothing is captured
+            on:     entry switched on (the piece that lands, promoted or not)
+            rewards: material gain of each move
+        Applying these to base[owner] gives exactly the encoding of the
+        position after each move, without playing it.
+        """
+        counts = [len(m) for m in moves_lists]
+        total = sum(counts)
+        k = len(boards)
+        n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
+        sq = np.array([b.sq for b in boards],dtype=np.int64)        # (k, 64)
+        to_move = np.array([b.toMove for b in boards],dtype=np.int64)
+        ep = np.array([b.ep for b in boards],dtype=np.int64)
+        owner = np.repeat(np.arange(k),counts)
+        moves = np.fromiter(itertools.chain.from_iterable(moves_lists),
+                            dtype=np.int64,count=total)
+        frm = moves & 63
+        to = (moves >> 6) & 63
+        promotion = moves >> 12
+
+        value = sq[owner,frm]
+        # en passant: a pawn moving onto the target captures the pawn behind it
+        cap_sq = to.copy()
+        is_ep = ((value+1) >> 1 == 1) & (to == ep[owner])
+        if is_ep.any():
+            cap_sq[is_ep] += np.where(to_move[owner[is_ep]] == WHITE, -BOARD_SIZE, BOARD_SIZE)
+        captured = sq[owner,cap_sq]
+        new_value = np.where(promotion > 0, (value+1) % 2 + promotion, value)
+
+        base = np.zeros((k,INPUT_SIZE),dtype=np.float32)
+        pk,ps = np.nonzero(sq > 0)
+        base[pk,ps*NUM_PIECES + sq[pk,ps]-1] = 1.0
+        base[:,n_sq] = (to_move+1) % 2
+
+        off_a = frm*NUM_PIECES + value-1
+        off_b = np.where(captured > 0, cap_sq*NUM_PIECES + captured-1, -1)
+        on = to*NUM_PIECES + new_value-1
+        rewards = -SIGNED_VALUE[captured] \
+                  + np.where(new_value != value,
+                             SIGNED_VALUE[new_value] - SIGNED_VALUE[value], 0.0)
+        return counts, owner, base, off_a, off_b, on, rewards.astype(np.float32)
+
+    def build_inputs_for_positions(self,boards,moves_lists,states,rewards):
+        """
+        build_move_inputs for several positions at once: the rows of
+        `states` and `rewards` hold the moves of boards[0], then those of
+        boards[1], and so on. See reply_changes.
+        """
+        if sum(len(m) for m in moves_lists) == 0:
+            return
+        counts, owner, base, off_a, off_b, on, r = self.reply_changes(boards,moves_lists)
+        start = 0
+        for p,n in enumerate(counts):
+            # a broadcast copy per position is faster than one gather
+            states[start:start+n] = base[p]
+            start += n
+        rows = np.arange(len(owner))
+        states[rows,off_a] = 0.0
+        has_capture = off_b >= 0
+        states[rows[has_capture],off_b[has_capture]] = 0.0
+        states[rows,on] = 1.0
+        rewards[:] = r
+
+    def score_replies(self,boards,moves_lists,network):
+        """
+        Network value + material gain of every move of several positions,
+        in the order build_inputs_for_positions lays them out. For use
+        without gradients (inside torch.no_grad).
+
+        Each input differs from its position's encoding in at most three
+        entries, so the first layer is computed once per position and
+        then corrected per move by subtracting the weight columns of the
+        entries switched off and adding the one switched on. This replaces
+        a (moves x inputs x hidden) product with (positions x inputs x
+        hidden) plus a few column additions per move, the same idea as the
+        "efficiently updatable" networks used by chess engines. The result
+        equals the full forward pass up to float rounding.
+        """
+        counts, owner, base, off_a, off_b, on, rewards = self.reply_changes(boards,moves_lists)
+        net = self.get_network(network)
+        first = net[0]
+        cols = first.weight.t()                                  # (inputs, hidden)
+        index = lambda a: torch.from_numpy(a).to(cols.device)
+        h = first(np2torch(base))                                # (k, hidden)
+        h = h[index(owner)]
+        h -= cols[index(off_a)]
+        h += cols[index(on)]
+        has_capture = off_b >= 0
+        if has_capture.any():
+            h[index(np.nonzero(has_capture)[0])] -= cols[index(off_b[has_capture])]
+        vals = net[1:](h).squeeze(-1)
+        return vals + np2torch(rewards)
 
     def move_inputs(self,B,moves):
         """
@@ -232,16 +342,11 @@ class Agent:
 
         if searched:
             counts = [len(next_moves) for _,_,next_moves in searched]
-            total = sum(counts)
-            states = np.empty((total,INPUT_SIZE),dtype=np.float32)
-            rewards = np.empty(total,dtype=np.float32)
-            offset = 0
-            for (_,B_next,next_moves),n in zip(searched,counts):
-                self.build_move_inputs(B_next,next_moves,
-                        states[offset:offset+n],rewards[offset:offset+n])
-                offset += n
             with torch.no_grad():
-                reply_vals = factor * self.score_inputs(states,rewards,"q_network")
+                reply_vals = factor * self.score_replies(
+                    [B_next for _,B_next,_ in searched],
+                    [next_moves for _,_,next_moves in searched],
+                    "q_network")
             # opponent's best reply = the minimum over each candidate's block
             starts = np.cumsum([0] + counts[:-1])
             best_replies = np.minimum.reduceat(reply_vals.cpu().numpy(),starts)
@@ -272,13 +377,20 @@ class Agent:
         # Evaluate the moves of every board in the batch in a single
         # forward pass.
         if move_inputs is None:
-            move_inputs = [self.move_inputs(s,s.allLegalMoves(s.toMove)) for s in state]
-        counts = [len(r) for _,r in move_inputs]
-        total = sum(counts)
+            moves_lists = [s.allLegalMoves(s.toMove) for s in state]
+            counts = [len(m) for m in moves_lists]
+            total = sum(counts)
+            states = np.empty((total,INPUT_SIZE),dtype=np.float32)
+            rewards = np.empty(total,dtype=np.float32)
+            self.build_inputs_for_positions(state,moves_lists,states,rewards)
+        else:
+            counts = [len(r) for _,r in move_inputs]
+            total = sum(counts)
+            if total > 0:
+                states = np.concatenate([x for x,_ in move_inputs])
+                rewards = np.concatenate([r for _,r in move_inputs])
 
         if total > 0:
-            states = np.concatenate([x for x,_ in move_inputs])
-            rewards = np.concatenate([r for _,r in move_inputs])
             chunks = torch.split(self.score_inputs(states,rewards,network),counts)
         else:
             chunks = [torch.zeros(0) for _ in counts]
@@ -555,7 +667,7 @@ def main():
 
     legal_moves = B.allLegalMoves(B.toMove)
     values = engine.evaluate_moves(B,legal_moves,"q_network")
-    zipped = zip(legal_moves, values)
+    zipped = zip([B.moveName(m) for m in legal_moves], values)
     for m,v in sorted(zipped, key=lambda x: x[1], reverse=True):
         print(f"eval({m}) = {v}")
 
@@ -575,7 +687,7 @@ def main():
 
     legal_moves = B.allLegalMoves(B.toMove)
     values = engine.evaluate_moves(B,legal_moves,"q_network")
-    zipped = zip(legal_moves, values)
+    zipped = zip([B.moveName(m) for m in legal_moves], values)
     for m,v in sorted(zipped, key=lambda x: x[1], reverse=True):
         print(f"eval({m}) = {v}")
 
