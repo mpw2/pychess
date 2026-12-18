@@ -31,7 +31,7 @@ def make_players(B):
     random_player = RandomAgent(B)
     #random_player = Agent(B,config.config_simpleagent(train_iter=13))
     #random_player = Agent(B,config.config_simpleagent_v2(train_iter=5))
-    #random_player = GreedyAgent(B)
+    #random_player = GreedyAgent(B)            # depth=2, 3, ... to look further ahead
 
     engine = Agent(B,config.config_simpleagent())
 
