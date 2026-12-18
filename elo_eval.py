@@ -13,6 +13,8 @@ Examples:
     python elo_eval.py --games 100 --elo 1320 1500 1700
     python elo_eval.py --train-iter 11          # results/SimpleAgent_v3-11
     python elo_eval.py --player greedy          # rate the greedy agent instead
+    python elo_eval.py --player greedy --greedy-depth 3   # ...looking 3 moves ahead
+    python elo_eval.py --greedy 1 2 3           # greedy opponents of depth 1, 2 and 3
     python elo_eval.py --pgn games.pgn          # also save every game
 
 How the games are run
@@ -126,12 +128,12 @@ def to_chess_move(move):
 
 # ------------------------------------------------------------ players
 
-def make_player(name, B, train_iter):
+def make_player(name, B, train_iter, greedy_depth=1):
     """The player being rated, choosing moves for the shared board B."""
     if name == "agent":
         return Agent(B, config.config_simpleagent(train_iter=train_iter))
     if name == "greedy":
-        return GreedyAgent(B)
+        return GreedyAgent(B, depth=greedy_depth)
     if name == "random":
         return RandomAgent(B)
     raise ValueError(f"unknown player {name!r}")
@@ -151,6 +153,8 @@ def opponent_spec(kind, value=None):
         return (f"Stockfish Elo {value}", value, kind, value)
     if kind == "skill":
         return (f"Stockfish skill {value}", None, kind, value)
+    if kind == "greedy":
+        return (f"Greedy depth {value}", None, kind, value)
     return (kind.capitalize(), None, kind, None)
 
 # ------------------------------------------------------------ workers
@@ -163,8 +167,11 @@ def init_worker(settings, quiet=True):
     B = board.Board()
     out = io.StringIO() if quiet else None
     with (contextlib.redirect_stdout(out) if quiet else contextlib.nullcontext()):
-        player = make_player(settings["player"], B, settings["train_iter"])
-    _state.update(settings=settings, B=B, player=player, engine=None)
+        player = make_player(settings["player"], B, settings["train_iter"],
+                             settings["greedy_depth"])
+    # greedy opponents get a board of their own, one agent per depth
+    _state.update(settings=settings, B=B, player=player, engine=None,
+                  opponent_board=board.Board(), greedy_opponents={})
 
 def get_engine():
     if _state["engine"] is None:
@@ -179,7 +186,14 @@ def opponent_move(spec, cb, rng):
     if kind == "random":
         return rng.choice(legal)
     if kind == "greedy":
-        return greedy_move(cb, legal, rng)
+        greedy = _state["greedy_opponents"].get(value)
+        if greedy is None:
+            greedy = GreedyAgent(_state["opponent_board"], depth=value)
+            _state["greedy_opponents"][value] = greedy
+        if len(legal) == 1:
+            return legal[0]
+        load_position(greedy.env, cb)
+        return to_chess_move(greedy.choose_move([to_int_move(m) for m in legal]))
     engine = get_engine()
     if _state.get("engine_level") != (kind, value):
         if kind == "elo":
@@ -189,26 +203,6 @@ def opponent_move(spec, cb, rng):
         _state["engine_level"] = (kind, value)
     limit = chess.engine.Limit(time=_state["settings"]["time"])
     return engine.play(cb, limit).move
-
-def greedy_move(cb, legal, rng):
-    """The greedy agent's rule (checkmate, else the biggest capture) on legal moves."""
-    value = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
-             chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 100}
-    def gain(m):
-        g = 0
-        if cb.is_en_passant(m):
-            g += 1
-        elif cb.piece_at(m.to_square):
-            g += value[cb.piece_at(m.to_square).piece_type]
-        if m.promotion:
-            g += value[m.promotion] - 1
-        cb.push(m)
-        if cb.is_checkmate():
-            g += 100
-        cb.pop()
-        return g
-    best = max(gain(m) for m in legal)
-    return rng.choice([m for m in legal if gain(m) == best])
 
 def play_game(args):
     """
@@ -293,6 +287,11 @@ def parse_args():
                    help="Stockfish UCI_Elo levels to play, 1320 or more (default: 1320 1500 1700)")
     p.add_argument("--skill", type=int, nargs="*", default=[0],
                    help="Stockfish Skill Level opponents (0-20, unrated; default: 0)")
+    p.add_argument("--greedy-depth", type=int, default=1,
+                   help="look-ahead depth of the rated greedy player, with --player greedy (default: 1)")
+    p.add_argument("--greedy", type=int, nargs="*", default=[1],
+                   help="depths of the greedy opponents (unrated; default: 1). "
+                        "Depth 3 takes tens of ms per move, depth 4 can take seconds")
     p.add_argument("--no-baselines", action="store_true",
                    help="skip the games against the random and greedy agents")
     p.add_argument("--time", type=float, default=0.05,
@@ -312,17 +311,25 @@ def main():
             raise SystemExit(f"Stockfish's UCI_Elo starts at 1320 (got {elo}); "
                              "use --skill for weaker Stockfish opponents")
 
+    for depth in args.greedy + [args.greedy_depth]:
+        if depth < 1:
+            raise SystemExit(f"greedy depths start at 1 (got {depth})")
+
     opponents = []
     if not args.no_baselines:
-        opponents += [opponent_spec("random"), opponent_spec("greedy")]
+        opponents += [opponent_spec("random")]
+        opponents += [opponent_spec("greedy", d) for d in sorted(set(args.greedy))]
     opponents += [opponent_spec("skill", s) for s in args.skill]
     opponents += [opponent_spec("elo", e) for e in args.elo]
 
     label = args.player
     if args.player == "agent":
         label = f"SimpleAgent_v3-{args.train_iter}" if args.train_iter else "agent"
+    elif args.player == "greedy":
+        label = f"greedy depth {args.greedy_depth}"
     settings = dict(player=args.player, train_iter=args.train_iter, time=args.time,
-                    stockfish=args.stockfish, pgn=bool(args.pgn), player_label=label)
+                    stockfish=args.stockfish, pgn=bool(args.pgn), player_label=label,
+                    greedy_depth=args.greedy_depth)
 
     print("=== elo_eval.py ===")
     # Set everything up here first, so a missing weights file or Stockfish
