@@ -16,8 +16,6 @@ import config
 from replay_buffer import ReplayBuffer
 from schedule import LinearExploration, LinearSchedule
 
-# values = [empty square, pawn, knight, bishop, rook, queen, king]
-PIECE_VALUE = [0,1,3,3,5,9,100]
 
 # Network input: NUM_PIECES one-hot entries per square, then the side to
 # move, then the castling rights left (white kingside, white queenside,
@@ -28,8 +26,6 @@ INPUT_SIZE = CASTLING_INPUT + 4
 # size before the castling inputs were added (older saved weights)
 OLD_INPUT_SIZE = TURN_INPUT + 1
 
-# reward for delivering checkmate, the value capturing the king used to have
-CHECKMATE_REWARD = 100.0
 
 def signed_value(square):
     """Material value of a square's piece: positive for white, negative for black."""

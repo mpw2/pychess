@@ -14,6 +14,11 @@ BLACK = 0
 
 NUM_PIECES = 12
 
+# material values = [empty square, pawn, knight, bishop, rook, queen, king]
+PIECE_VALUE = [0,1,3,3,5,9,100]
+# reward for delivering checkmate
+CHECKMATE_REWARD = 100.0
+
 SQUARE_PIXELS=64
 BOARD_SIZE=8
 BOARD_PIXELS=BOARD_SIZE*SQUARE_PIXELS

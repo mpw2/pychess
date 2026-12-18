@@ -1,7 +1,6 @@
 import random
 
 import board
-from agent import PIECE_VALUE, CHECKMATE_REWARD
 from constants import *
 
 class GreedyAgent:
