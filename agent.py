@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 import pickle
 import random
+import csv
+import json
+import time
 
 from constants import *
 import board
@@ -15,6 +18,8 @@ import config
 
 from replay_buffer import ReplayBuffer
 from schedule import LinearExploration, LinearSchedule
+from greedy_agent import GreedyAgent
+from random_agent import RandomAgent
 
 
 # Network input: NUM_PIECES one-hot entries per square, then the side to
@@ -614,17 +619,38 @@ class Agent:
         torch.save(self.q_network.state_dict(), self.config.model_output)
 
     def train(self):
-       
+        """
+        Trains by self-play. Writes to config.output_path:
+          config.json   the run's settings
+          episodes.csv  one row per training game
+          eval.csv      one row per test against the fixed opponents
+                        (every config.eval_freq games, 0 to turn off)
+        and the older rewards.pkl and losses.pkl.
+        """
         rewards = deque(maxlen=self.config.num_episodes)
         losses = deque(maxlen=self.config.num_episodes)
 
+        out = self.config.output_path
+        self.save_config(out + "config.json")
+        episodes_log = CsvLog(out + "episodes.csv", [
+            "episode", "t", "plies", "result", "total_reward", "avg_loss",
+            "updates", "epsilon", "seconds"])
+        eval_freq = getattr(self.config, "eval_freq", 0)
+        eval_log = None
+        start_time = time.time()
+
         t = 0
         episode = 0
-        
+
+        if eval_freq:
+            # where the model starts, for comparison
+            eval_log = self.run_evaluation(0, t, start_time, eval_log)
+
         while episode < self.config.num_episodes:
             episode += 1
             total_reward = 0
             total_loss = 0
+            updates = 0     # training updates made during this game
             self.env.reset()
 
             legal_moves = self.env.allLegalMoves(self.env.toMove)
@@ -681,17 +707,9 @@ class Agent:
                     (next_inputs[0].astype(np.uint8),next_inputs[1]),
                 )
 
-                # # if there was a reward
-                # if reward != 0:
-                #     self.memory.add(
-                #         state,
-                #         new_state,
-                #         torch.Tensor([action]).long(),
-                #         torch.Tensor([reward]).float(),
-                #         torch.Tensor([done]).float(),
-                #     )
-
                 # perform a training step
+                if self.is_update_step(t):
+                    updates += 1
                 loss_eval, grad_eval = self.train_step(
                     t, self.memory, self.config.learning_rate
                 )
@@ -702,19 +720,137 @@ class Agent:
 
             # updates to perform at the end of an episode
             rewards.append(total_reward)
-            with open(self.config.output_path + "rewards.pkl", "wb") as f:
+            with open(out + "rewards.pkl", "wb") as f:
                 pickle.dump(rewards, f)
 
-            losses.append(total_loss / episode)
-            with open(self.config.output_path + "losses.pkl", "wb") as f:
+            # average over the updates made in this game (none early on)
+            avg_loss = total_loss / updates if updates else None
+            losses.append(avg_loss if updates else float("nan"))
+            with open(out + "losses.pkl", "wb") as f:
                 pickle.dump(losses, f)
+
+            episodes_log.write({
+                "episode": episode, "t": t, "plies": self.env.moveNum,
+                "result": game_result_name(self.env),
+                "total_reward": total_reward,
+                "avg_loss": "" if avg_loss is None else f"{avg_loss:.6g}",
+                "updates": updates,
+                "epsilon": f"{self.exp_schedule.epsilon:.4f}",
+                "seconds": f"{time.time() - start_time:.1f}",
+            })
 
             print(self.env)
 
-        with open(self.config.output_path + "rewards.pkl", "wb") as f:
+            if eval_freq and episode % eval_freq == 0:
+                eval_log = self.run_evaluation(episode, t, start_time, eval_log)
+
+        with open(out + "rewards.pkl", "wb") as f:
             pickle.dump(rewards, f)
         print(rewards)
 
+    def save_config(self, path):
+        """Writes the run's settings to a JSON file."""
+        settings = {k: v for k, v in sorted(vars(self.config).items())
+                    if isinstance(v, (int, float, str, bool, list, tuple, type(None)))}
+        with open(path, "w") as f:
+            json.dump(settings, f, indent=2)
+
+    def is_update_step(self, t):
+        """True if train_step makes a training update at step t."""
+        return t > self.config.learning_start and t % self.config.learning_freq == 0
+
+    def run_evaluation(self, episode, t, start_time, eval_log):
+        """
+        Plays the test games against the fixed opponents, prints a summary,
+        adds a row to eval.csv and returns its CsvLog.
+        """
+        opponents = list(getattr(self.config, "eval_opponents", ["random", "greedy1"]))
+        start = time.time()
+        results = self.evaluate_against(
+            opponents,
+            getattr(self.config, "eval_games", 10),
+            getattr(self.config, "eval_max_plies", 300),
+            seed=getattr(self.config, "eval_seed", 0),
+        )
+        seconds = time.time() - start
+
+        if eval_log is None:
+            fields = ["episode", "t", "epsilon", "seconds", "eval_seconds"]
+            for name in opponents:
+                fields += [f"{name}_wins", f"{name}_draws", f"{name}_losses",
+                           f"{name}_score", f"{name}_avg_plies"]
+            eval_log = CsvLog(self.config.output_path + "eval.csv", fields)
+        row = {"episode": episode, "t": t,
+               "epsilon": f"{self.exp_schedule.epsilon:.4f}",
+               "seconds": f"{time.time() - start_time:.1f}",
+               "eval_seconds": f"{seconds:.1f}"}
+        summary = []
+        for name in opponents:
+            r = results[name]
+            row[f"{name}_wins"] = r["wins"]
+            row[f"{name}_draws"] = r["draws"]
+            row[f"{name}_losses"] = r["losses"]
+            row[f"{name}_score"] = f"{r['score']:.3f}"
+            row[f"{name}_avg_plies"] = f"{r['avg_plies']:.1f}"
+            summary.append(f"{name} {r['wins']}-{r['draws']}-{r['losses']} "
+                           f"({100*r['score']:.0f}%)")
+        eval_log.write(row)
+        print(f"[eval] episode {episode}: " + ", ".join(summary)
+              + f"  [{seconds:.0f} s]")
+        return eval_log
+
+    def evaluate_against(self, opponents, n_games, max_plies=300, seed=0):
+        """
+        Plays n_games against each opponent ("random", or "greedyN" for the
+        greedy agent looking N moves ahead) with no exploration, the agent
+        taking white in even games and black in odd ones. Each game starts
+        with 2 random moves; game k uses the same seed at every test, so
+        scores at different points of training are comparable. Training's
+        random state is left as it was.
+
+        Returns {opponent: {"wins", "draws", "losses", "score", "avg_plies"}}
+        from the agent's point of view (score = (wins + draws/2) / games).
+        Games reaching max_plies half-moves count as draws.
+        """
+        saved_random = random.getstate()
+        saved_env = self.env
+        B = board.Board()
+        results = {}
+        try:
+            self.env = B
+            for name in opponents:
+                opponent = make_test_opponent(name, B)
+                wins = draws = losses = total_plies = 0
+                for k in range(n_games):
+                    random.seed(seed * 1000003 + k)
+                    agent_color = WHITE if k % 2 == 0 else BLACK
+                    B.reset()
+                    for _ in range(2):
+                        B.makeMove(random.choice(B.allLegalMoves()))
+                    while not B.game_over and B.moveNum < max_plies:
+                        moves = B.allLegalMoves()
+                        if B.toMove == agent_color:
+                            move = self.choose_move(moves)
+                        else:
+                            move = opponent.choose_move(moves)
+                        B.makeMove(move)
+                    total_plies += B.moveNum
+                    winner = B.winner if B.game_over else None
+                    if winner is None:
+                        draws += 1
+                    elif winner == agent_color:
+                        wins += 1
+                    else:
+                        losses += 1
+                results[name] = {
+                    "wins": wins, "draws": draws, "losses": losses,
+                    "score": (wins + 0.5*draws) / n_games if n_games else 0.0,
+                    "avg_plies": total_plies / n_games if n_games else 0.0,
+                }
+        finally:
+            self.env = saved_env
+            random.setstate(saved_random)
+        return results
 
     def train_step(self, t, replay_buffer, lr):
         """
@@ -723,7 +859,7 @@ class Agent:
         loss_eval, grad_eval = 0, 0
 
         # perform training step
-        if t > self.config.learning_start and t % self.config.learning_freq == 0:
+        if self.is_update_step(t):
             loss_eval, grad_eval = self.update_step(t, replay_buffer, lr)
             print(f"loss = {loss_eval}    grad = {grad_eval}")
 
@@ -738,6 +874,36 @@ class Agent:
         return loss_eval, grad_eval
 
 
+
+
+def make_test_opponent(name, B):
+    """An opponent for evaluate_against: "random" or "greedyN" (look-ahead N)."""
+    if name == "random":
+        return RandomAgent(B)
+    if name.startswith("greedy"):
+        depth = int(name[len("greedy"):] or 1)
+        return GreedyAgent(B, depth=depth)
+    raise ValueError(f"unknown test opponent {name!r}: use 'random' or 'greedyN'")
+
+def game_result_name(B):
+    """How a game ended, for the logs."""
+    if not B.game_over:
+        return "max length"
+    if B.result == board.CHECKMATE:
+        return "white mates" if B.winner == WHITE else "black mates"
+    return B.result
+
+class CsvLog:
+    """Appends rows to a CSV file, writing the header for a new file."""
+    def __init__(self, path, fields):
+        self.path = path
+        self.fields = fields
+        with open(path, "w", newline="") as f:
+            csv.DictWriter(f, fieldnames=fields).writeheader()
+
+    def write(self, row):
+        with open(self.path, "a", newline="") as f:
+            csv.DictWriter(f, fieldnames=self.fields).writerow(row)
 
 
 # from A3 starter code

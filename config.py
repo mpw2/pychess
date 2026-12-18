@@ -101,6 +101,16 @@ class config_simpleagent:
 
         # choose moves by looking at the opponent's best reply (slower)
         self.two_ply_search = True
+
+        # Test games against fixed opponents during training, written to
+        # eval.csv: every eval_freq games (0 = never), eval_games per
+        # opponent with alternating colours and no exploration. Opponents
+        # are "random" and "greedyN" (greedy agent looking N moves ahead).
+        self.eval_freq = 100
+        self.eval_games = 10
+        self.eval_opponents = ["random", "greedy1", "greedy2", "greedy3"]
+        self.eval_max_plies = 300   # longer games count as draws
+        self.eval_seed = 0
         
         # parameters for the value function model
         self.n_layers = 1

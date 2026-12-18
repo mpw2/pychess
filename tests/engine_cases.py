@@ -45,7 +45,7 @@ TEST_SETTINGS = dict(
     target_update_freq=250, max_ep_len=200, learning_rate=0.001, gamma=0.99,
     learning_freq=10, learning_start=200, grad_clip=True, clip_val=100,
     eps_begin=0.05, eps_end=0.01, eps_nsteps=10000, n_layers=1, layers_size=[64],
-    saving_freq=1000000, two_ply_search=False,
+    saving_freq=1000000, two_ply_search=False, eval_freq=0,
 )
 
 def game_positions(game, max_plies=MAX_PLIES):
