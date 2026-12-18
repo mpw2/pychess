@@ -95,7 +95,8 @@ def play_game(args):
         if n >= MAX_MOVES:
             break
 
-    # stalemate, repetition, the fifty-move rule and MAX_MOVES are draws
+    # stalemate, insufficient material, repetition, the fifty-move rule
+    # and MAX_MOVES are draws
     if B.winner == WHITE:
         return 0
     elif B.winner == BLACK:

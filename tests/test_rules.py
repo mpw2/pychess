@@ -114,6 +114,8 @@ def test_perft():
 def expected_result(cb):
     if cb.is_checkmate():
         return board.CHECKMATE
+    if cb.is_insufficient_material():
+        return board.INSUFFICIENT_MATERIAL
     if cb.is_stalemate():
         return board.STALEMATE
     if cb.halfmove_clock >= 100:
@@ -149,7 +151,7 @@ def test_random_games_match_python_chess():
             cb.push(m)
             assert B.makeMove(move), where
     # the games should have ended in every possible way
-    assert set(results) == {board.CHECKMATE, board.STALEMATE,
+    assert set(results) == {board.CHECKMATE, board.STALEMATE, board.INSUFFICIENT_MATERIAL,
                             board.THREEFOLD_REPETITION, board.FIFTY_MOVES}, results
 
 def test_checkmates():
@@ -192,6 +194,36 @@ def test_castling_rules():
         assert B.makeMove(B.parseMove(text)), text
     assert B.sq[6] == KING + WHITE and B.sq[5] == ROOK + WHITE and B.sq[7] == 0
     assert B.castling == board.BLACK_KINGSIDE | board.BLACK_QUEENSIDE
+
+def test_insufficient_material():
+    # (position, drawn?) checked against python-chess's rule
+    cases = [
+        ("8/8/8/4k3/8/8/8/4K3 w - - 0 1", True),       # kings only
+        ("8/8/8/4k3/8/8/8/4KN2 w - - 0 1", True),      # king and knight
+        ("8/8/8/4k3/8/8/8/4KB2 w - - 0 1", True),      # king and bishop
+        ("8/8/8/4k3/8/8/8/3NKN2 w - - 0 1", False),    # two knights can mate (with help)
+        ("8/8/8/4k1b1/8/8/8/4KB2 w - - 0 1", False),   # bishops on opposite colours (g5, f1)
+        ("8/8/8/4kb2/8/8/8/4KB2 w - - 0 1", True),     # bishops on the same colour (f5, f1)
+        ("8/8/8/4kn2/8/8/8/4KB2 w - - 0 1", False),    # bishop against knight
+        ("8/8/8/4kq2/8/8/8/4KN2 w - - 0 1", False),    # the queen side can still mate
+        ("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1", False),    # a pawn
+        ("8/8/8/4k3/8/8/8/R3K3 w - - 0 1", False),     # a rook
+    ]
+    for fen, drawn in cases:
+        if pychess is not None:
+            assert pychess.Board(fen).is_insufficient_material() == drawn, fen
+            B = from_python_chess(pychess.Board(fen))
+            assert B.insufficientMaterial() == drawn, fen
+            assert (B.result == board.INSUFFICIENT_MATERIAL) == drawn, fen
+    # capturing the last piece that could mate ends the game at once:
+    # white king e1 and knight c3, black king e8 and rook d5; Nc3xd5
+    B = board.Board()
+    sq = [0] * 64
+    sq[4], sq[18], sq[60], sq[35] = KING + WHITE, KNIGHT + WHITE, KING + BLACK, ROOK + BLACK
+    B.setPosition(sq, WHITE)
+    assert B.result is None
+    B.makeMove("Nc3xd5")
+    assert B.result == board.INSUFFICIENT_MATERIAL and B.winner is None
 
 def test_threefold_repetition():
     B = board.Board()

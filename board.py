@@ -17,7 +17,8 @@ import numpy as np
 # The board follows the full rules: allLegalMoves() returns only moves that
 # don't leave the mover's king in check, castling is allowed while the
 # king and rook haven't moved, and the game ends by checkmate, stalemate,
-# threefold repetition or the fifty-move rule (see Board.result).
+# insufficient material, threefold repetition or the fifty-move rule (see
+# Board.result).
 
 NUM_SQUARES = BOARD_SIZE*BOARD_SIZE
 
@@ -175,9 +176,13 @@ _CASTLES = {
 # Values of Board.result
 CHECKMATE = "checkmate"
 STALEMATE = "stalemate"
+INSUFFICIENT_MATERIAL = "insufficient material"
 THREEFOLD_REPETITION = "threefold repetition"
 FIFTY_MOVES = "fifty-move rule"
 _UNKNOWN = object()
+# while a pawn, rook or queen is on the board, mate is still possible
+_MATING_MATERIAL = (PAWN + WHITE, PAWN + BLACK, ROOK + WHITE, ROOK + BLACK,
+                    QUEEN + WHITE, QUEEN + BLACK)
 
 _START_SQUARES = (
     [p + WHITE for p in (ROOK,KNIGHT,BISHOP,QUEEN,KING,BISHOP,KNIGHT,ROOK)]
@@ -350,12 +355,17 @@ class Board:
     @property
     def result(self):
         """
-        How the game ended: CHECKMATE, STALEMATE, THREEFOLD_REPETITION or
-        FIFTY_MOVES, or None while it goes on.
+        How the game ended: CHECKMATE, STALEMATE, INSUFFICIENT_MATERIAL,
+        THREEFOLD_REPETITION or FIFTY_MOVES, or None while it goes on.
         """
         if self._result is _UNKNOWN:
-            if not self._legalMoves():
-                self._result = CHECKMATE if self._in_check else STALEMATE
+            moves = self._legalMoves()
+            if not moves and self._in_check:
+                self._result = CHECKMATE
+            elif self.insufficientMaterial():
+                self._result = INSUFFICIENT_MATERIAL
+            elif not moves:
+                self._result = STALEMATE
             elif self.halfmove >= 100:
                 self._result = FIFTY_MOVES
             elif self.history and self.history.count(self.positionKey()) >= 2:
@@ -363,6 +373,37 @@ class Board:
             else:
                 self._result = None
         return self._result
+
+    def insufficientMaterial(self):
+        """
+        Whether neither side can ever checkmate, whatever is played (the
+        same rule as python-chess). A side can't mate with only its king,
+        with a king and one knight (unless the opponent has pieces other
+        than queens, which could block its own king in), or with kings and
+        bishops only when every bishop on the board stands on the same
+        colour of square and there are no knights or pawns.
+        """
+        sq = self.sq
+        # quick exit for almost every position
+        for v in _MATING_MATERIAL:
+            if v in sq:
+                return False
+        return self._cantMate(WHITE) and self._cantMate(BLACK)
+
+    def _cantMate(self,c):
+        sq = self.sq
+        own = [v for v in sq if v > 0 and (v & 1) != c]
+        other = [v for v in sq if v > 0 and (v & 1) == c]
+        if KNIGHT + c in own:
+            return len(own) <= 2 and all(v in (KING + 1 - c, QUEEN + 1 - c) for v in other)
+        if BISHOP + c in own:
+            bishop_squares = [s for s in range(NUM_SQUARES)
+                              if sq[s] in (BISHOP + WHITE, BISHOP + BLACK)]
+            same_colour = len({((s >> 3) + s) & 1 for s in bishop_squares}) == 1
+            no_pawns_or_knights = not any(v in sq for v in (PAWN + WHITE, PAWN + BLACK,
+                                                            KNIGHT + WHITE, KNIGHT + BLACK))
+            return same_colour and no_pawns_or_knights
+        return True
 
     @property
     def game_over(self):
