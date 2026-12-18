@@ -14,6 +14,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests"))
 import engine_cases as cases
+import board
 
 import torch
 
@@ -46,12 +47,21 @@ def main():
     one_big = cases.make_agent(two_ply_search=False, **big)
     two_big = cases.make_agent(two_ply_search=True, **big)
 
+    # Boards remember their legal moves and result once worked out, so each
+    # call starts from a fresh copy without them.
+    def fresh(B):
+        B = board.Board(B)
+        if hasattr(B, "_clear"):
+            B._clear()
+        return B
     def legal(B):
-        B.allLegalMoves(B.toMove)
+        fresh(B).allLegalMoves(B.toMove)
     def inputs(B):
+        B = fresh(B)
         one.move_inputs(B, B.allLegalMoves(B.toMove))
     def choose(A):
         def f(B):
+            B = fresh(B)
             A.env = B
             A.choose_move(B.allLegalMoves(B.toMove))
         return f

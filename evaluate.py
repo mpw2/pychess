@@ -67,7 +67,6 @@ def play_game(args):
         white, black = random_player, engine
 
     B.reset()
-    last_to_move = None
 
     # make 2 random moves first
     legal_moves = B.allLegalMoves(B.toMove)
@@ -84,7 +83,6 @@ def play_game(args):
         move1 = white.choose_move(legal_moves)
 
         B.makeMove(move1)
-        last_to_move = WHITE
 
         if B.game_over:
             continue
@@ -93,17 +91,17 @@ def play_game(args):
         move2 = black.choose_move(legal_moves)
 
         B.makeMove(move2)
-        last_to_move = BLACK
 
         if n >= MAX_MOVES:
             break
 
-    if B.game_over == False:
-        return 2
-    elif last_to_move == WHITE:
+    # stalemate, repetition, the fifty-move rule and MAX_MOVES are draws
+    if B.winner == WHITE:
         return 0
-    else:
+    elif B.winner == BLACK:
         return 1
+    else:
+        return 2
 
 def run_series(play, engine_is_white, rng):
     games = [(engine_is_white, rng.randrange(2**32)) for _ in range(N_GAMES)]

@@ -8,5 +8,5 @@ class HumanAgent:
 
         print(self.env)
         text = input("Enter a move: ")
-        # written moves like "e2e4" or "Ng1f3"; None if it can't be read
+        # written moves like "e2e4", "Ng1f3" or "O-O"; None if it can't be read
         return self.env.parseMove(text.strip())

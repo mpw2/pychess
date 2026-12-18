@@ -1,13 +1,13 @@
 import random
 
 import board
-from agent import material_change
+from agent import move_reward
 from constants import *
 
 class GreedyAgent:
     """
-    Plays the move that wins the most material right now, using the same
-    piece values as the agent's rewards (capturing the king counts 100).
+    Plays the move with the biggest immediate reward, using the same values
+    as the agent's rewards: material won, and 100 for checkmate.
     It looks one move ahead only, so it never considers the opponent's
     reply. Ties, which include every non-capturing move, are broken at
     random so its games don't repeat.
@@ -24,7 +24,7 @@ class GreedyAgent:
         for move in moves:
             B_next = board.Board(self.env)
             B_next.makeMove(move)
-            gain = sign * material_change(B_next) # material won by the mover
+            gain = sign * move_reward(B_next) # reward for the mover
             if best_gain is None or gain > best_gain:
                 best_gain = gain
                 best_moves = [move]

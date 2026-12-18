@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import engine_cases as cases
 
 import board
+from constants import *
 
 with gzip.open(cases.REFERENCE_FILE, "rt") as f:
     REFERENCE = json.load(f)
@@ -63,7 +64,13 @@ def test_encodings_for_many_positions():
         states = np.empty((total, cases.agent.INPUT_SIZE), dtype=np.float32)
         rewards = np.empty(total, dtype=np.float32)
         A.build_inputs_for_positions(boards, moves_lists, states, rewards)
-        one = [A.move_inputs(B, m) for B, m in zip(boards, moves_lists)]
+        # build_move_inputs: move_inputs also adds the checkmate reward
+        one = []
+        for B, m in zip(boards, moves_lists):
+            x = np.empty((len(m), cases.agent.INPUT_SIZE), dtype=np.float32)
+            r = np.empty(len(m), dtype=np.float32)
+            A.build_move_inputs(B, m, x, r)
+            one.append((x, r))
         assert np.array_equal(states, np.concatenate([x for x, _ in one])), f"game {game}"
         assert np.array_equal(rewards, np.concatenate([r for _, r in one])), f"game {game}"
 
@@ -85,6 +92,28 @@ def test_score_replies_matches_full_network():
             fast = A.score_replies(boards, moves_lists, "q_network")
         assert torch.allclose(full, fast, rtol=1e-4, atol=1e-4), f"game {game}"
 
+def test_played_q_value_matches_move_inputs():
+    # training's Q value of the played move (built from the board after the
+    # move) equals the same move's row from move_inputs (built from the
+    # board before it), with the reward signed for the mover
+    import numpy as np, torch
+    A = cases.make_agent(value_scale=cases.CHOICE_VALUE_SCALE)
+    for game in range(5):
+        for B, moves in cases.game_positions(game):
+            states, rewards = A.move_inputs(B, moves)
+            sign = 1.0 if B.toMove == WHITE else -1.0
+            with torch.no_grad():
+                expected = sign * A.score_inputs(states, rewards, "q_network")
+            after = []
+            for m in moves:
+                B2 = board.Board(B)
+                B2.makeMove(m)
+                after.append(B2)
+            with torch.no_grad():
+                got = A.get_played_q_values(after, [B.toMove]*len(moves),
+                                            torch.from_numpy(sign * rewards))
+            assert torch.allclose(got, expected, atol=1e-4), (game, B.moveNum)
+
 def test_choices_one_ply():
     A = cases.make_agent(two_ply_search=False, value_scale=cases.CHOICE_VALUE_SCALE)
     for game, expected in enumerate(REFERENCE["choices_one_ply"]):
@@ -95,11 +124,11 @@ def test_choices_two_ply():
     for game, expected in enumerate(REFERENCE["choices_two_ply"]):
         assert cases.choice_case(A, game) == expected, f"game {game}"
 
-def test_takes_the_king_when_it_can():
-    # white: 1.e4 f6 2.Qh5 a6 and Qh5xe8 captures the king
-    # black: 1.f3 e5 2.a3 Qh4 3.b3 and Qh4xe1 captures the king
-    for opening, capture in ((["e2e4","f7f6","Qd1h5","a7a6"], "Qh5xe8"),
-                             (["f2f3","e7e5","a2a3","Qd8h4","b2b3"], "Qh4xe1")):
+def test_plays_mate_in_one():
+    # white: 1.e4 e5 2.Bc4 Nc6 3.Qh5 Nf6 and Qh5xf7 is checkmate
+    # black: 1.f3 e5 2.g4 and Qd8h4 is checkmate
+    for opening, capture in ((["e2e4","e7e5","Bf1c4","Nb8c6","Qd1h5","Ng8f6"], "Qh5xf7"),
+                             (["f2f3","e7e5","g2g4"], "Qd8h4")):
         for two_ply in (False, True):
             A = cases.make_agent(two_ply_search=two_ply, value_scale=cases.CHOICE_VALUE_SCALE)
             B = board.Board()
@@ -108,6 +137,31 @@ def test_takes_the_king_when_it_can():
             A.env = B
             move = A.choose_move(B.allLegalMoves(B.toMove))
             assert B.moveName(move) == capture, (capture, two_ply, B.moveName(move))
+            assert B.checkmates(move)
+
+def test_loads_weights_without_castling_inputs():
+    # weights saved before the castling inputs existed get zero weight for
+    # them, so the network's values are unchanged
+    import tempfile
+    import numpy as np, torch
+    import agent
+    old = torch.nn.Sequential(torch.nn.Linear(agent.OLD_INPUT_SIZE, 64), torch.nn.ReLU(),
+                              torch.nn.Linear(64, 1))
+    path = os.path.join(tempfile.mkdtemp(), "model.weights")
+    torch.save(old.state_dict(), path)
+    A = cases.make_agent()
+    A.config.load_path = path
+    import contextlib, io
+    with contextlib.redirect_stdout(io.StringIO()):
+        A2 = agent.Agent(board.Board(), A.config)
+    x = np.zeros(agent.INPUT_SIZE, dtype=np.float32)
+    board.Board().flatten(out=x)
+    x[agent.TURN_INPUT] = 1
+    x[agent.CASTLING_INPUT:] = 1
+    with torch.no_grad():
+        expected = old(torch.from_numpy(x[:agent.OLD_INPUT_SIZE]))
+        for net in (A2.q_network, A2.target_network):
+            assert torch.allclose(net(torch.from_numpy(x)), expected)
 
 def check_training(two_ply_search, key):
     expected = REFERENCE[key]

@@ -17,12 +17,9 @@ Examples:
 
 How the games are run
 ---------------------
-python-chess referees every game with the full rules of chess, which
-board.py does not have (no check, checkmate, stalemate, castling or draws by
-repetition). On the agent's turn the position is copied into a board.Board
-and the agent chooses among python-chess's legal moves only, so it can
-never leave its king in check. It never castles (its board has no castling)
-unless castling is its only legal move. Games end by checkmate, stalemate,
+python-chess referees every game. On the agent's turn the position is
+copied into a board.Board and the agent chooses among python-chess's legal
+moves (which board.py's own legal moves match). Games end by checkmate, stalemate,
 insufficient material, the 75-move or fivefold-repetition rules, a claimed
 50-move or threefold-repetition draw, or MAX_MOVES moves (drawn).
 
@@ -40,8 +37,7 @@ rated opponents together (maximum likelihood), with a 95% interval.
 Treat the number as a rough guide rather than a rating comparable to
 human or online ratings: Stockfish's UCI_Elo is calibrated for longer
 games than are played here, a score near 0% or 100% says little (aim for
-opponents the agent scores 20-80% against), and the agent is handicapped
-by not knowing about castling. It is good for comparing your own agents
+opponents the agent scores 20-80% against). It is good for comparing your own agents
 on the same settings. Skill Level opponents and the random and greedy
 agents have no official rating, so they are reported but not used in the
 estimate.
@@ -101,13 +97,21 @@ def load_position(B, cb):
     sq = [0] * 64
     for s, piece in cb.piece_map().items():
         sq[s] = PIECE_CODE[piece.piece_type] + (WHITE if piece.color == chess.WHITE else BLACK)
-    B.sq = sq
-    B.toMove = WHITE if cb.turn == chess.WHITE else BLACK
-    B.ep = cb.ep_square if cb.ep_square is not None else -1
-    B.moveNum = 2 * (cb.fullmove_number - 1) + (0 if cb.turn == chess.WHITE else 1)
-    B.game_over = False
-    B.lastCaptured = 0
-    B.lastPromotion = None
+    castling = 0
+    for right, color, kingside in ((board.WHITE_KINGSIDE, chess.WHITE, True),
+                                   (board.WHITE_QUEENSIDE, chess.WHITE, False),
+                                   (board.BLACK_KINGSIDE, chess.BLACK, True),
+                                   (board.BLACK_QUEENSIDE, chess.BLACK, False)):
+        has = (cb.has_kingside_castling_rights(color) if kingside
+               else cb.has_queenside_castling_rights(color))
+        if has:
+            castling |= right
+    B.setPosition(sq,
+                  WHITE if cb.turn == chess.WHITE else BLACK,
+                  ep=cb.ep_square if cb.ep_square is not None else -1,
+                  castling=castling,
+                  halfmove=cb.halfmove_clock,
+                  moveNum=2 * (cb.fullmove_number - 1) + (0 if cb.turn == chess.WHITE else 1))
 
 def to_int_move(m):
     """python-chess Move -> board.py integer move (squares are numbered alike)."""
@@ -134,9 +138,7 @@ def make_player(name, B, train_iter):
 
 def player_move(player, B, cb):
     """The rated player's move in the python-chess position cb."""
-    legal = list(cb.legal_moves)
-    # board.py has no castling, so leave it out unless it's the only option
-    choices = [m for m in legal if not cb.is_castling(m)] or legal
+    choices = list(cb.legal_moves)
     if len(choices) == 1:
         return choices[0]
     load_position(B, cb)
@@ -189,7 +191,7 @@ def opponent_move(spec, cb, rng):
     return engine.play(cb, limit).move
 
 def greedy_move(cb, legal, rng):
-    """The greedy agent's rule (biggest immediate capture) on legal moves."""
+    """The greedy agent's rule (checkmate, else the biggest capture) on legal moves."""
     value = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
              chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 100}
     def gain(m):
@@ -200,6 +202,10 @@ def greedy_move(cb, legal, rng):
             g += value[cb.piece_at(m.to_square).piece_type]
         if m.promotion:
             g += value[m.promotion] - 1
+        cb.push(m)
+        if cb.is_checkmate():
+            g += 100
+        cb.pop()
         return g
     best = max(gain(m) for m in legal)
     return rng.choice([m for m in legal if gain(m) == best])

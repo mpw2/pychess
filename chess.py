@@ -28,7 +28,6 @@ def main():
     #B.makeMove(move)
 
     n = 0
-    last_to_move = BLACK
     while(B.game_over == False):
         n += 1
         
@@ -46,7 +45,6 @@ def main():
 
         move1 = B.moveName(move)
         B.makeMove(move)
-        last_to_move = WHITE
 
         if B.game_over:
             print(f"{n}. {move1}")
@@ -65,14 +63,16 @@ def main():
 
         move2 = B.moveName(move)
         B.makeMove(move)
-        last_to_move = BLACK
 
         print(f"{n}. {move1} {move2}")
 
-    if last_to_move == WHITE:
-        print("White wins!")
+    print(B)
+    if B.winner == WHITE:
+        print("White wins by checkmate!")
+    elif B.winner == BLACK:
+        print("Black wins by checkmate!")
     else:
-        print("Black wins!")
+        print(f"Draw by {B.result}")
 
 
 def test():
@@ -83,7 +83,7 @@ def test():
     while(B.game_over == False):
     #for n in range(N):
         n += 1
-        movelist = B.allLegalMoves(1)
+        movelist = B.allLegalMoves(WHITE)
         move = random.choice(movelist)
         name = B.moveName(move)
         e = B.makeMove(move)
@@ -93,7 +93,7 @@ def test():
         if B.game_over == True:
             print(str(n+1)+". "+move)
             continue
-        movelist = B.allLegalMoves(0)
+        movelist = B.allLegalMoves(BLACK)
         move2 = random.choice(movelist)
         name = B.moveName(move2)
         e = B.makeMove(move2)
@@ -115,7 +115,7 @@ def test():
     print(move)
     print(B2)
 
-    print("Total # Legal Moves: ",len(B.allLegalMoves()))
+    print("Game ended by", B.result)
     print("White # Legal Moves: ",len(B.allLegalMoves(WHITE)))
     print("Black # Legal Moves: ",len(B.allLegalMoves(BLACK)))
 

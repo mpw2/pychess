@@ -65,7 +65,7 @@ def game_positions(game, max_plies=MAX_PLIES):
 def position_key(B):
     """Text fingerprint of a position: squares, side to move, en passant, game over."""
     rows = ",".join(str(v) for row in B.squares for v in row)
-    return f"{rows}|{B.toMove}|{B.enPassantTarget}|{B.game_over}"
+    return f"{rows}|{B.toMove}|{B.enPassantTarget}|{B.castling}|{B.halfmove}|{B.result}"
 
 def names(B, moves):
     return [B.moveName(m) for m in moves]
@@ -106,7 +106,7 @@ CHOICE_VALUE_SCALE = 30.0
 # ---------------------------------------------------------------- cases
 
 def legal_move_case(game):
-    """Hash of every position and its legal moves (side to move, white, black, all)."""
+    """Hash of every position and its legal moves (side to move, white, black, default)."""
     h = hashlib.sha1()
     n = 0
     for B, moves in game_positions(game):

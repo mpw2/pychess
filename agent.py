@@ -19,7 +19,17 @@ from schedule import LinearExploration, LinearSchedule
 # values = [empty square, pawn, knight, bishop, rook, queen, king]
 PIECE_VALUE = [0,1,3,3,5,9,100]
 
-INPUT_SIZE = BOARD_SIZE * BOARD_SIZE * NUM_PIECES + 1
+# Network input: NUM_PIECES one-hot entries per square, then the side to
+# move, then the castling rights left (white kingside, white queenside,
+# black kingside, black queenside), all for the position after the move.
+TURN_INPUT = BOARD_SIZE * BOARD_SIZE * NUM_PIECES
+CASTLING_INPUT = TURN_INPUT + 1
+INPUT_SIZE = CASTLING_INPUT + 4
+# size before the castling inputs were added (older saved weights)
+OLD_INPUT_SIZE = TURN_INPUT + 1
+
+# reward for delivering checkmate, the value capturing the king used to have
+CHECKMATE_REWARD = 100.0
 
 def signed_value(square):
     """Material value of a square's piece: positive for white, negative for black."""
@@ -30,6 +40,14 @@ def signed_value(square):
 
 # signed_value of every square value, for looking up many at once
 SIGNED_VALUE = np.array([signed_value(v) for v in range(NUM_PIECES+1)],dtype=np.float32)
+
+# board.CASTLE_KEEP and board.CASTLE_ROOK as arrays indexed by square
+CASTLE_KEEP = np.array(board.CASTLE_KEEP,dtype=np.int64)
+CASTLE_ROOK_FROM = np.zeros(BOARD_SIZE*BOARD_SIZE,dtype=np.int64)
+CASTLE_ROOK_TO = np.zeros(BOARD_SIZE*BOARD_SIZE,dtype=np.int64)
+for _king_to,(_rook_from,_rook_to) in board.CASTLE_ROOK.items():
+    CASTLE_ROOK_FROM[_king_to] = _rook_from
+    CASTLE_ROOK_TO[_king_to] = _rook_to
 
 def material_change(B_after):
     """
@@ -42,6 +60,21 @@ def material_change(B_after):
         old, new = B_after.lastPromotion
         out += signed_value(new) - signed_value(old)
     return out
+
+def move_reward(B_after):
+    """
+    Reward for the move just played on B_after, positive for white: the
+    material change, plus CHECKMATE_REWARD if it delivered checkmate.
+    Stalemate and the other draws add nothing.
+    """
+    out = material_change(B_after)
+    if B_after.result == board.CHECKMATE:
+        out += CHECKMATE_REWARD if B_after.winner == WHITE else -CHECKMATE_REWARD
+    return out
+
+def castling_inputs(rights):
+    """The four castling-right inputs for a Board.castling value."""
+    return [float(rights >> b & 1) for b in range(4)]
 
 class Agent:
     def __init__(self,env,config):
@@ -94,7 +127,16 @@ class Agent:
         if hasattr(self.config, "load_path"):
             print("Loading parameters from file:", self.config.load_path)
             load_path = Path(self.config.load_path)
-            self.q_network.load_state_dict(torch.load(load_path, map_location="cpu"))
+            state = torch.load(load_path, map_location="cpu")
+            first = state["0.weight"]
+            if first.shape[1] == OLD_INPUT_SIZE:
+                # Weights saved before the castling inputs existed: those
+                # inputs start with zero weight, so the network gives the
+                # same values as before until training changes them.
+                state["0.weight"] = torch.cat(
+                    [first, torch.zeros(first.shape[0], INPUT_SIZE - OLD_INPUT_SIZE)], dim=1)
+                print("Older weights without castling inputs: those start at zero")
+            self.q_network.load_state_dict(state)
             print("Load successful!")
 
         # start the target network as an exact copy of the q network
@@ -112,7 +154,7 @@ class Agent:
         """
         Writes the network input for the position after each move from B
         into the rows of `states`, and the material gain of the move into
-        `rewards`.
+        `rewards` (without the checkmate reward; see move_inputs).
 
         Every row starts as a copy of B's encoding. Board.moveEffects says
         what each move changes without copying the board or playing the
@@ -121,9 +163,11 @@ class Agent:
         faster than build_inputs_for_positions, whose NumPy calls have a
         fixed cost that only pays off over many moves.
         """
-        n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
+        n_sq = TURN_INPUT
         states[:,:n_sq] = B.flatten()
-        states[:,n_sq:] = (B.toMove+1)%2
+        states[:,TURN_INPUT] = (B.toMove+1)%2
+        rights = B.castling
+        states[:,CASTLING_INPUT:] = castling_inputs(rights)
         off_rows, off_cols, on_rows, on_cols = [], [], [], []
         for k,move in enumerate(moves):
             frm,to,value,new_value,captured,cap_sq = B.moveEffects(move)
@@ -138,6 +182,20 @@ class Agent:
             on_cols.append(to*NUM_PIECES + new_value-1)
             if new_value != value:
                 reward += signed_value(new_value) - signed_value(value)
+            if (value+1)//2 == 6 and abs(to-frm) == 2:
+                # castling: the rook moves too
+                rf,rt = board.CASTLE_ROOK[to]
+                rook = B.sq[rf]
+                off_rows.append(k)
+                off_cols.append(rf*NUM_PIECES + rook-1)
+                on_rows.append(k)
+                on_cols.append(rt*NUM_PIECES + rook-1)
+            lost = rights & ~(board.CASTLE_KEEP[frm] & board.CASTLE_KEEP[to])
+            if lost:
+                for b in range(4):
+                    if lost >> b & 1:
+                        off_rows.append(k)
+                        off_cols.append(CASTLING_INPUT + b)
             rewards[k] = reward
         states[off_rows,off_cols] = 0.0
         states[on_rows,on_cols] = 1.0
@@ -147,15 +205,18 @@ class Agent:
         What every move of several positions changes in the network input,
         worked out with array operations over all the moves together.
 
-        Returns (counts, owner, base, off_a, off_b, on, rewards):
+        Returns (counts, owner, base, off, on, extra, rewards):
             counts: number of moves of each position
             owner:  index of the position each move belongs to
             base:   (k, INPUT_SIZE) encoding of each position, with the turn
-                    bit already set for the side that moves next
-            off_a:  input entry switched off by each move (the moving piece)
-            off_b:  second entry switched off (a captured piece, en passant
-                    included), or -1 if nothing is captured
-            on:     entry switched on (the piece that lands, promoted or not)
+                    input already set for the side that moves next
+            off:    input entry switched off by each move (the moving piece)
+            on:     entry switched on by each move (the piece that lands,
+                    promoted or not)
+            extra:  (rows, entries, signs) for the further changes some
+                    moves make: a captured piece switched off (en passant
+                    included), the rook's move when castling, and castling
+                    rights lost; sign -1 switches an entry off, +1 on
             rewards: material gain of each move
         Applying these to base[owner] gives exactly the encoding of the
         position after each move, without playing it.
@@ -163,10 +224,10 @@ class Agent:
         counts = [len(m) for m in moves_lists]
         total = sum(counts)
         k = len(boards)
-        n_sq = BOARD_SIZE*BOARD_SIZE*NUM_PIECES
         sq = np.array([b.sq for b in boards],dtype=np.int64)        # (k, 64)
         to_move = np.array([b.toMove for b in boards],dtype=np.int64)
         ep = np.array([b.ep for b in boards],dtype=np.int64)
+        rights = np.array([b.castling for b in boards],dtype=np.int64)
         owner = np.repeat(np.arange(k),counts)
         moves = np.fromiter(itertools.chain.from_iterable(moves_lists),
                             dtype=np.int64,count=total)
@@ -175,9 +236,10 @@ class Agent:
         promotion = moves >> 12
 
         value = sq[owner,frm]
+        kind = (value+1) >> 1
         # en passant: a pawn moving onto the target captures the pawn behind it
         cap_sq = to.copy()
-        is_ep = ((value+1) >> 1 == 1) & (to == ep[owner])
+        is_ep = (kind == 1) & (to == ep[owner])
         if is_ep.any():
             cap_sq[is_ep] += np.where(to_move[owner[is_ep]] == WHITE, -BOARD_SIZE, BOARD_SIZE)
         captured = sq[owner,cap_sq]
@@ -186,15 +248,43 @@ class Agent:
         base = np.zeros((k,INPUT_SIZE),dtype=np.float32)
         pk,ps = np.nonzero(sq > 0)
         base[pk,ps*NUM_PIECES + sq[pk,ps]-1] = 1.0
-        base[:,n_sq] = (to_move+1) % 2
+        base[:,TURN_INPUT] = (to_move+1) % 2
+        for b in range(4):
+            base[:,CASTLING_INPUT+b] = rights >> b & 1
 
-        off_a = frm*NUM_PIECES + value-1
-        off_b = np.where(captured > 0, cap_sq*NUM_PIECES + captured-1, -1)
+        off = frm*NUM_PIECES + value-1
         on = to*NUM_PIECES + new_value-1
+        rows = np.arange(total)
+        extra_rows, extra_cols, extra_signs = [], [], []
+        def add(r, c, sign):
+            if len(r):
+                extra_rows.append(r)
+                extra_cols.append(c)
+                extra_signs.append(np.full(len(r), sign, dtype=np.float32))
+        has_capture = captured > 0
+        add(rows[has_capture], cap_sq[has_capture]*NUM_PIECES + captured[has_capture]-1, -1.0)
+        castles = (kind == 6) & (np.abs(to-frm) == 2)
+        if castles.any():
+            rook_from = CASTLE_ROOK_FROM[to[castles]]
+            rook_to = CASTLE_ROOK_TO[to[castles]]
+            rook = sq[owner[castles],rook_from]
+            add(rows[castles], rook_from*NUM_PIECES + rook-1, -1.0)
+            add(rows[castles], rook_to*NUM_PIECES + rook-1, 1.0)
+        lost = rights[owner] & ~(CASTLE_KEEP[frm] & CASTLE_KEEP[to])
+        if lost.any():
+            for b in range(4):
+                lost_b = (lost >> b & 1) == 1
+                add(rows[lost_b], np.full(int(lost_b.sum()), CASTLING_INPUT+b), -1.0)
+        if extra_rows:
+            extra = (np.concatenate(extra_rows), np.concatenate(extra_cols),
+                     np.concatenate(extra_signs))
+        else:
+            extra = (np.zeros(0,dtype=np.int64),)*2 + (np.zeros(0,dtype=np.float32),)
+
         rewards = -SIGNED_VALUE[captured] \
                   + np.where(new_value != value,
                              SIGNED_VALUE[new_value] - SIGNED_VALUE[value], 0.0)
-        return counts, owner, base, off_a, off_b, on, rewards.astype(np.float32)
+        return counts, owner, base, off, on, extra, rewards.astype(np.float32)
 
     def build_inputs_for_positions(self,boards,moves_lists,states,rewards):
         """
@@ -204,17 +294,19 @@ class Agent:
         """
         if sum(len(m) for m in moves_lists) == 0:
             return
-        counts, owner, base, off_a, off_b, on, r = self.reply_changes(boards,moves_lists)
+        counts, owner, base, off, on, extra, r = self.reply_changes(boards,moves_lists)
         start = 0
         for p,n in enumerate(counts):
             # a broadcast copy per position is faster than one gather
             states[start:start+n] = base[p]
             start += n
         rows = np.arange(len(owner))
-        states[rows,off_a] = 0.0
-        has_capture = off_b >= 0
-        states[rows[has_capture],off_b[has_capture]] = 0.0
+        extra_rows, extra_cols, extra_signs = extra
+        states[rows,off] = 0.0
+        switch_off = extra_signs < 0
+        states[extra_rows[switch_off],extra_cols[switch_off]] = 0.0
         states[rows,on] = 1.0
+        states[extra_rows[~switch_off],extra_cols[~switch_off]] = 1.0
         rewards[:] = r
 
     def score_replies(self,boards,moves_lists,network):
@@ -223,7 +315,7 @@ class Agent:
         in the order build_inputs_for_positions lays them out. For use
         without gradients (inside torch.no_grad).
 
-        Each input differs from its position's encoding in at most three
+        Each input differs from its position's encoding in only a few
         entries, so the first layer is computed once per position and
         then corrected per move by subtracting the weight columns of the
         entries switched off and adding the one switched on. This replaces
@@ -232,30 +324,37 @@ class Agent:
         "efficiently updatable" networks used by chess engines. The result
         equals the full forward pass up to float rounding.
         """
-        counts, owner, base, off_a, off_b, on, rewards = self.reply_changes(boards,moves_lists)
+        counts, owner, base, off, on, extra, rewards = self.reply_changes(boards,moves_lists)
         net = self.get_network(network)
         first = net[0]
         cols = first.weight.t()                                  # (inputs, hidden)
         index = lambda a: torch.from_numpy(a).to(cols.device)
         h = first(np2torch(base))                                # (k, hidden)
         h = h[index(owner)]
-        h -= cols[index(off_a)]
+        h -= cols[index(off)]
         h += cols[index(on)]
-        has_capture = off_b >= 0
-        if has_capture.any():
-            h[index(np.nonzero(has_capture)[0])] -= cols[index(off_b[has_capture])]
+        extra_rows, extra_cols, extra_signs = extra
+        if len(extra_rows):
+            h.index_add_(0, index(extra_rows),
+                         cols[index(extra_cols)] * index(extra_signs)[:,None])
         vals = net[1:](h).squeeze(-1)
         return vals + np2torch(rewards)
 
     def move_inputs(self,B,moves):
         """
-        Network inputs and material gains for every move from B.
-        Returns (states, rewards) with shapes (n, INPUT_SIZE) and (n,).
+        Network inputs and rewards for every move from B: the material gain
+        plus CHECKMATE_REWARD (signed, positive for white) for a move that
+        checkmates. Returns (states, rewards) with shapes (n, INPUT_SIZE)
+        and (n,).
         """
         n = len(moves)
         states = np.empty((n,INPUT_SIZE),dtype=np.float32)
         rewards = np.empty(n,dtype=np.float32)
         self.build_move_inputs(B,moves,states,rewards)
+        mate = CHECKMATE_REWARD if B.toMove == WHITE else -CHECKMATE_REWARD
+        for k,move in enumerate(moves):
+            if B.checkmates(move):
+                rewards[k] += mate
         return states, rewards
 
     def score_inputs(self,states,rewards,network):
@@ -278,7 +377,8 @@ class Agent:
     def evaluate(self,B,turn,network):
         state = np.empty(INPUT_SIZE,dtype=np.float32)
         B.flatten(out=state)
-        state[-1] = turn
+        state[TURN_INPUT] = turn
+        state[CASTLING_INPUT:] = castling_inputs(B.castling)
         return self.get_network(network)(np2torch(state))
 
     def calculate_rewards(self,moves,B=None):
@@ -291,13 +391,14 @@ class Agent:
 
     def calculate_reward(self,move,B=None):
         """
-        computes the material advantage before and after making the move
+        Reward for playing `move` from B (default: the current position):
+        the material change plus the checkmate reward, positive for white.
         """
         if B is None:
             B = self.env
         B_next = board.Board(B)
         B_next.makeMove(move)
-        return material_change(B_next)
+        return move_reward(B_next)
 
     def choose_move(self,moves,inputs=None):
         if getattr(self.config,"two_ply_search",False):
@@ -312,10 +413,12 @@ class Agent:
 
     def choose_move_two_ply(self,moves):
         """
-        Two-move search: scores each move by its material gain plus the
-        value after the opponent's best reply, all from the mover's point
-        of view, and plays the best one. This is the same quantity the
-        training targets use: reward + gamma * min over replies.
+        Two-move search: scores each move by its reward (material gain, plus
+        the checkmate reward) plus the value after the opponent's best
+        reply, all from the mover's point of view, and plays the best one.
+        This is the same quantity the training targets use: reward + gamma
+        * min over replies. A move that ends the game (checkmate, stalemate
+        or a draw) is worth its reward alone.
 
         Every reply to every candidate move is encoded into one array and
         scored in a single forward pass.
@@ -330,15 +433,11 @@ class Agent:
         for i,m in enumerate(moves):
             B_next = board.Board(self.env)
             B_next.makeMove(m)
-            vals[i] = factor * material_change(B_next)
+            vals[i] = factor * move_reward(B_next)
             if B_next.game_over:
-                # capturing the king ends the game: no reply to count
+                # the game is over: no reply to count
                 continue
-            next_moves = B_next.allLegalMoves(B_next.toMove)
-            if len(next_moves) == 0:
-                # no legal replies: the reply value is 0, as in training
-                continue
-            searched.append((i,B_next,next_moves))
+            searched.append((i,B_next,B_next.allLegalMoves()))
 
         if searched:
             counts = [len(next_moves) for _,_,next_moves in searched]
@@ -427,7 +526,8 @@ class Agent:
         states = np.empty((n,INPUT_SIZE),dtype=np.float32)
         for k,(sp,c) in enumerate(zip(next_state,color)):
             sp.flatten(out=states[k])
-            states[k,-1] = (c+1)%2   # side to move after the move
+            states[k,TURN_INPUT] = (c+1)%2   # side to move after the move
+            states[k,CASTLING_INPUT:] = castling_inputs(sp.castling)
         vals = self.q_network(np2torch(states)).squeeze(-1)
         sign = torch.tensor([-1.0 if c == BLACK else 1.0 for c in color])
         return sign*vals + rewards
